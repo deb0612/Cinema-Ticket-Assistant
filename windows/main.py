@@ -1,7 +1,14 @@
-﻿import sys
+import sys
+from pathlib import Path
+
+if __package__ in (None, "") and not getattr(sys, "frozen", False):
+    sys.path.insert(
+        0,
+        str(Path(__file__).resolve().parent.parent)
+    )
 
 from PySide6.QtWidgets import QApplication
-from ui.main_window import MainWindow
+from windows.ui.main_window import MainWindow
 
 
 def main():

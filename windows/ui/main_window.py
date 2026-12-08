@@ -13,12 +13,19 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QPlainTextEdit,
     QSplitter,
     QToolBar,
     QStatusBar,
+    QMessageBox,
+    QDialog,
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
+
+from windows.storage.database import TaskDatabase
+from windows.core.task_model import TaskStatus
+from windows.ui.task_dialog import TaskDialog
 
 
 VERSION = "0.1.0"
@@ -48,6 +55,29 @@ class MainWindow(QMainWindow):
 
         self.write_log("Cinema Ticket Assistant initialized")
         self.write_log(f"Windows version: {VERSION}")
+        self.database = None
+
+        self.create_task_details_panel()
+
+        self.task_list.currentItemChanged.connect(
+            self.update_task_actions
+        )
+
+        self.task_list.currentItemChanged.connect(
+            self.update_task_details
+        )
+
+        self.task_list.itemDoubleClicked.connect(
+            lambda item: self.edit_task()
+        )
+
+        if self.initialize_database():
+            if self.refresh_task_list():
+                self.toolbar_actions["新增任務"].setEnabled(True)
+
+        self.update_task_actions()
+        self.update_task_details()
+
         self.write_log("Waiting for user action")
 
     # ========================================
@@ -70,10 +100,25 @@ class MainWindow(QMainWindow):
             ("設定", False),
         ]
 
+        self.toolbar_actions = {}
+
         for name, enabled in actions:
             action = QAction(name, self)
             action.setEnabled(enabled)
             toolbar.addAction(action)
+            self.toolbar_actions[name] = action
+
+        self.toolbar_actions["新增任務"].triggered.connect(
+            self.add_task
+        )
+
+        self.toolbar_actions["編輯任務"].triggered.connect(
+            self.edit_task
+        )
+
+        self.toolbar_actions["刪除任務"].triggered.connect(
+            self.delete_task
+        )
 
     # ========================================
     # Main layout
@@ -426,3 +471,642 @@ class MainWindow(QMainWindow):
                 background-color: #dddddd;
             }
         """)
+
+    # ========================================
+    # SQLite database
+    # ========================================
+
+    def initialize_database(self):
+
+        try:
+
+            database = TaskDatabase()
+            task_count = database.count_tasks()
+
+        except Exception as exc:
+
+            self.database = None
+
+            self.system_status.setText(
+                "系統狀態：資料庫連接失敗"
+            )
+
+            self.write_log(
+                f"Database initialization failed: {exc}"
+            )
+
+            QMessageBox.critical(
+                self,
+                "資料庫錯誤",
+                "無法開啟購票任務資料庫。\n"
+                "任務管理功能暫時停用。\n\n"
+                + str(exc)
+            )
+
+            return False
+
+        self.database = database
+
+        self.write_log(
+            "SQLite database initialized"
+        )
+
+        self.write_log(
+            f"Database path: {database.db_path}"
+        )
+
+        self.write_log(
+            f"Stored tasks: {task_count}"
+        )
+
+        self.system_status.setText(
+            "系統狀態：資料庫已連線"
+        )
+
+        return True
+
+    # ========================================
+    # Booking task list
+    # ========================================
+
+    def selected_task_id(self):
+
+        item = self.task_list.currentItem()
+
+        if item is None:
+            return None
+
+        return item.data(
+            Qt.ItemDataRole.UserRole
+        )
+
+    def refresh_task_list(self):
+
+        if self.database is None:
+            return False
+
+        selected_id = self.selected_task_id()
+
+        try:
+
+            tasks = self.database.get_all_tasks()
+
+        except Exception as exc:
+
+            self.write_log(
+                f"Failed to load tasks: {exc}"
+            )
+
+            QMessageBox.warning(
+                self,
+                "任務讀取錯誤",
+                "無法讀取購票任務。"
+            )
+
+            return False
+
+        self.task_list.clear()
+
+        monitoring_count = 0
+
+        for task in tasks:
+
+            text = (
+                f"{task.task_name}\n"
+                f"{task.cinema} | "
+                f"{task.ticket_type} x {task.ticket_count}\n"
+                f"優先程度：{task.priority} | "
+                f"{task.status}"
+            )
+
+            item = QListWidgetItem(text)
+
+            item.setData(
+                Qt.ItemDataRole.UserRole,
+                task.task_id
+            )
+
+            item.setToolTip(
+                f"電影：{task.movie_name}\n"
+                f"影城：{task.preferred_location}\n"
+                f"日期：{task.movie_date}\n"
+                f"場次：{task.preferred_showtime}"
+            )
+
+            self.task_list.addItem(item)
+
+            if task.task_id == selected_id:
+                self.task_list.setCurrentItem(item)
+
+            if task.status == TaskStatus.MONITORING.value:
+                monitoring_count += 1
+
+        self.task_count.setText(
+            f"任務數量：{len(tasks)}"
+        )
+
+        self.monitor_count.setText(
+            f"監測中：{monitoring_count}"
+        )
+
+        self.update_task_details()
+
+        self.write_log(
+            f"Loaded {len(tasks)} booking tasks"
+        )
+
+        return True
+
+    # ========================================
+    # Add booking task
+    # ========================================
+
+    def select_task_by_id(self, task_id):
+
+        for index in range(self.task_list.count()):
+
+            item = self.task_list.item(index)
+
+            if item.data(
+                Qt.ItemDataRole.UserRole
+            ) == task_id:
+
+                self.task_list.setCurrentItem(item)
+
+                return True
+
+        return False
+
+    def add_task(self):
+
+        if self.database is None:
+            return False
+
+        dialog = TaskDialog(parent=self)
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+
+            self.write_log(
+                "Add task cancelled"
+            )
+
+            return False
+
+        task = dialog.get_task()
+
+        try:
+
+            self.database.save_task(task)
+
+        except Exception as exc:
+
+            self.write_log(
+                f"Failed to save task: {exc}"
+            )
+
+            QMessageBox.critical(
+                self,
+                "任務儲存錯誤",
+                "無法儲存購票任務。"
+            )
+
+            return False
+
+        self.write_log(
+            f"Task created: {task.task_id}"
+        )
+
+        if self.refresh_task_list():
+
+            self.select_task_by_id(
+                task.task_id
+            )
+
+        else:
+
+            QMessageBox.warning(
+                self,
+                "任務清單更新失敗",
+                "任務已儲存，但清單更新失敗。"
+                "請重新開啟程式確認。"
+            )
+
+        return True
+
+    # ========================================
+    # Edit booking task
+    # ========================================
+
+    def update_task_actions(self, *args):
+
+        available = (
+            self.database is not None
+            and self.selected_task_id() is not None
+        )
+
+        self.toolbar_actions["編輯任務"].setEnabled(
+            available
+        )
+
+        self.toolbar_actions["刪除任務"].setEnabled(
+            available
+        )
+
+    def edit_task(self):
+
+        if self.database is None:
+            return False
+
+        task_id = self.selected_task_id()
+
+        if task_id is None:
+            return False
+
+        try:
+
+            task = self.database.get_task(task_id)
+
+        except Exception as exc:
+
+            self.write_log(
+                f"Failed to read task: {exc}"
+            )
+
+            QMessageBox.warning(
+                self,
+                "任務讀取錯誤",
+                "無法讀取選取的購票任務。"
+            )
+
+            return False
+
+        if task is None:
+
+            QMessageBox.warning(
+                self,
+                "找不到任務",
+                "選取的任務已不存在。"
+            )
+
+            self.refresh_task_list()
+
+            return False
+
+        dialog = TaskDialog(
+            task=task,
+            parent=self
+        )
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+
+            self.write_log(
+                "Edit task cancelled"
+            )
+
+            return False
+
+        updated_task = dialog.get_task()
+
+        if updated_task.task_id != task_id:
+
+            self.write_log(
+                "Task identity mismatch"
+            )
+
+            QMessageBox.critical(
+                self,
+                "任務識別錯誤",
+                "任務識別碼不一致，已取消儲存。"
+            )
+
+            return False
+
+        try:
+
+            self.database.save_task(
+                updated_task
+            )
+
+        except Exception as exc:
+
+            self.write_log(
+                f"Failed to update task: {exc}"
+            )
+
+            QMessageBox.critical(
+                self,
+                "任務更新錯誤",
+                "無法更新購票任務。"
+            )
+
+            return False
+
+        self.write_log(
+            f"Task updated: {task_id}"
+        )
+
+        if self.refresh_task_list():
+
+            self.select_task_by_id(task_id)
+
+        else:
+
+            QMessageBox.warning(
+                self,
+                "任務清單更新失敗",
+                "任務已儲存，但清單更新失敗。"
+                "請重新開啟程式確認。"
+            )
+
+        return True
+
+    # ========================================
+    # Delete booking task
+    # ========================================
+
+    def delete_task(self):
+
+        if self.database is None:
+            return False
+
+        task_id = self.selected_task_id()
+
+        if task_id is None:
+            return False
+
+        try:
+
+            task = self.database.get_task(task_id)
+
+        except Exception as exc:
+
+            self.write_log(
+                f"Failed to read task: {exc}"
+            )
+
+            QMessageBox.warning(
+                self,
+                "任務讀取錯誤",
+                "無法讀取選取的購票任務。"
+            )
+
+            return False
+
+        if task is None:
+
+            QMessageBox.warning(
+                self,
+                "找不到任務",
+                "選取的任務已不存在。"
+            )
+
+            self.refresh_task_list()
+
+            return False
+
+        if task.status == TaskStatus.MONITORING.value:
+
+            QMessageBox.warning(
+                self,
+                "無法刪除任務",
+                "請先停止監測，再刪除任務。"
+            )
+
+            return False
+
+        message = (
+            "確定要刪除以下購票任務嗎？\n\n"
+            f"任務名稱：{task.task_name}\n"
+            f"影城品牌：{task.cinema}\n"
+            f"票種：{task.ticket_type} x "
+            f"{task.ticket_count}\n\n"
+            "刪除後將無法復原。"
+        )
+
+        confirm = QMessageBox(self)
+
+        confirm.setIcon(
+            QMessageBox.Icon.Warning
+        )
+
+        confirm.setWindowTitle(
+            "確認刪除任務"
+        )
+
+        confirm.setTextFormat(
+            Qt.TextFormat.PlainText
+        )
+
+        confirm.setText(message)
+
+        delete_button = confirm.addButton(
+            "刪除",
+            QMessageBox.ButtonRole.DestructiveRole
+        )
+
+        cancel_button = confirm.addButton(
+            "取消",
+            QMessageBox.ButtonRole.RejectRole
+        )
+
+        confirm.setDefaultButton(
+            cancel_button
+        )
+
+        confirm.setEscapeButton(
+            cancel_button
+        )
+
+        confirm.exec()
+
+        if confirm.clickedButton() != delete_button:
+
+            self.write_log(
+                "Delete task cancelled"
+            )
+
+            return False
+
+        try:
+
+            deleted = self.database.delete_task(
+                task_id
+            )
+
+        except Exception as exc:
+
+            self.write_log(
+                f"Failed to delete task: {exc}"
+            )
+
+            QMessageBox.critical(
+                self,
+                "任務刪除錯誤",
+                "無法刪除購票任務。"
+            )
+
+            return False
+
+        if not deleted:
+
+            self.write_log(
+                f"Task not found: {task_id}"
+            )
+
+            self.refresh_task_list()
+
+            return False
+
+        self.write_log(
+            f"Task deleted: {task_id}"
+        )
+
+        if not self.refresh_task_list():
+
+            QMessageBox.warning(
+                self,
+                "任務清單更新失敗",
+                "任務已刪除，但清單更新失敗。"
+                "請重新開啟程式確認。"
+            )
+
+        self.update_task_actions()
+
+        return True
+
+    # ========================================
+    # Booking task details
+    # ========================================
+
+    def create_task_details_panel(self):
+
+        panel = self.task_list.parentWidget()
+        layout = panel.layout()
+
+        if layout is None:
+            raise RuntimeError(
+                "Task panel layout not found"
+            )
+
+        self.task_details_title = QLabel(
+            "任務詳細資訊"
+        )
+
+        self.task_details_title.setStyleSheet(
+            "font-weight: bold; font-size: 15px;"
+        )
+
+        self.task_details = QPlainTextEdit()
+
+        self.task_details.setReadOnly(True)
+
+        self.task_details.setMinimumHeight(150)
+        self.task_details.setMaximumHeight(300)
+
+        self.task_details.setPlaceholderText(
+            "請選取購票任務"
+        )
+
+        layout.addWidget(
+            self.task_details_title
+        )
+
+        layout.addWidget(
+            self.task_details
+        )
+
+    def update_task_details(self, *args):
+
+        self.task_details.clear()
+
+        if self.database is None:
+            return
+
+        task_id = self.selected_task_id()
+
+        if task_id is None:
+            return
+
+        try:
+
+            task = self.database.get_task(
+                task_id
+            )
+
+        except Exception as exc:
+
+            self.task_details.setPlainText(
+                "無法讀取任務詳細資訊"
+            )
+
+            self.write_log(
+                f"Failed to load task details: {exc}"
+            )
+
+            return
+
+        if task is None:
+            return
+
+        monitor = task.monitoring
+
+        def value(text):
+            return text or "未指定"
+
+        def yes_no(flag):
+            return "是" if flag else "否"
+
+        locations = ", ".join(
+            task.alternative_locations
+        )
+
+        showtimes = ", ".join(
+            task.alternative_showtimes
+        )
+
+        lines = [
+            "【基本資訊】",
+            f"任務名稱：{task.task_name}",
+            f"電影名稱：{task.movie_name}",
+            f"影城品牌：{task.cinema}",
+            f"指定影城：{value(task.preferred_location)}",
+            f"觀影日期：{value(task.movie_date)}",
+            f"指定場次：{value(task.preferred_showtime)}",
+            f"開賣時間：{value(task.sale_datetime)}",
+            f"優先程度：{task.priority}",
+            f"任務狀態：{task.status}",
+            "",
+            "【購票設定】",
+            f"票種：{task.ticket_type}",
+            f"購票張數：{task.ticket_count} 張",
+            f"座位偏好：{task.seat_preference}",
+            f"相鄰座位：{yes_no(monitor.require_adjacent_seats)}",
+            "",
+            "【候補與特典】",
+            f"候補影城：{value(locations)}",
+            f"候補場次：{value(showtimes)}",
+            f"特典優先：{task.bonus_priority}",
+            f"特典備註：{value(task.bonus_notes)}",
+            "",
+            "【監測設定】",
+            f"啟用監測設定：{yes_no(monitor.enabled)}",
+            f"監測間隔：{monitor.interval_seconds} 秒",
+            f"監測期限：{monitor.duration_hours} 小時",
+            f"聲音提醒：{yes_no(monitor.sound_enabled)}",
+            f"桌面通知：{yes_no(monitor.notification_enabled)}",
+            f"找到座位後停止：{yes_no(monitor.stop_on_match)}",
+            f"頻率限制時暫停：{yes_no(monitor.pause_on_rate_limit)}",
+            f"CAPTCHA 時暫停：{yes_no(monitor.pause_on_captcha)}",
+            f"購票完成後停止：{yes_no(monitor.stop_after_purchase)}",
+            "",
+            "【其他資訊】",
+            f"訂票網址：{'已設定' if task.booking_url else '未設定'}",
+            f"備註：{value(task.notes)}",
+            f"建立時間：{task.created_at}",
+            f"更新時間：{task.updated_at}",
+            f"Task ID：{task.task_id}"
+        ]
+
+        self.task_details.setPlainText(
+            "\n".join(lines)
+        )
