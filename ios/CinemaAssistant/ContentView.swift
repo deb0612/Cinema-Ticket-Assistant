@@ -19,6 +19,8 @@ struct ContentView: View {
 
     @State private var now = Date()
 
+    @State private var showBookingBrowser = false
+
     @Environment(\.openURL)
     private var openURL
 
@@ -128,6 +130,17 @@ struct ContentView: View {
                 }
 
                 Section("訂票操作") {
+
+                    Button {
+                        showBookingBrowser = true
+                    } label: {
+                        Label(
+                            "開啟內建訂票瀏覽器",
+                            systemImage: "ticket.fill"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+
                     Button {
                         if let url = URL(string: cinema.website) {
                             openURL(url)
@@ -148,6 +161,9 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("電影搶票助手")
+            .sheet(isPresented: $showBookingBrowser) {
+                BookingBrowserView(cinema: cinema)
+            }
             .onReceive(timer) { value in
                 now = value
             }
