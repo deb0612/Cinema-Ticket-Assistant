@@ -1,9 +1,9 @@
-﻿from dataclasses import dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 
 
-MODEL_VERSION = "1.0.0"
+MODEL_VERSION = "1.1.0"
 
 
 class SeatStatus(str, Enum):
@@ -11,6 +11,7 @@ class SeatStatus(str, Enum):
     AVAILABLE = "AVAILABLE"
     OCCUPIED = "OCCUPIED"
     RESERVED = "RESERVED"
+    SELECTED = "SELECTED"
     DISABLED = "DISABLED"
     UNKNOWN = "UNKNOWN"
 

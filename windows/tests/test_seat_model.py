@@ -1,4 +1,4 @@
-﻿from dataclasses import replace
+from dataclasses import replace
 
 from windows.core.seat_model import (
     Seat,
@@ -294,7 +294,37 @@ def main():
     )
 
     print("=" * 55)
-    print("ALL 33 TESTS PASSED")
+
+    selected = replace(
+        a,
+        status=SeatStatus.SELECTED
+    )
+
+    check(
+        not selected.is_available,
+        "34 Reject selected seat"
+    )
+
+    selected_map = replace(
+        seat_map,
+        seats=[selected, b]
+    )
+
+    check(
+        selected_map.is_ready
+        and selected_map.available_count == 1,
+        "35 Exclude selected from available count"
+    )
+
+    check(
+        selected_map.status_counts()["SELECTED"] == 1
+        and selected_map.summary()["status_counts"]["SELECTED"] == 1,
+        "36 Selected seat summary"
+    )
+
+    print("=" * 55)
+    print("ALL 36 TESTS PASSED")
+
     print("=" * 55)
 
 

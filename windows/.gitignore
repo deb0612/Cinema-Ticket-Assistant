@@ -25,3 +25,5 @@ browser_profiles/
 data/
 backup/
 *.bak
+
+/tests/fixtures/vieshow_live_seats.html
