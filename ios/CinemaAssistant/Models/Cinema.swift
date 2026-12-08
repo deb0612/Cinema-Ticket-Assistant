@@ -1,6 +1,6 @@
 import Foundation
 
-enum Cinema: String, CaseIterable, Identifiable {
+enum Cinema: String, CaseIterable, Identifiable, Codable {
     case vieshow = "威秀影城"
     case showtime = "秀泰影城"
 
@@ -16,7 +16,12 @@ enum Cinema: String, CaseIterable, Identifiable {
     }
 
     var ticketCount: Int {
-        return 2
+        switch self {
+        case .vieshow:
+            return 2
+        case .showtime:
+            return 1
+        }
     }
 
     var website: String {

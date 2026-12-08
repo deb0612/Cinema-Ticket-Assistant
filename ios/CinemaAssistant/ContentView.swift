@@ -155,7 +155,7 @@ struct ContentView: View {
                 }
 
                 Section("版本資訊") {
-                    LabeledContent("Version", value: "0.1.0")
+                    LabeledContent("Version", value: AppVersion.displayVersion)
                     LabeledContent("Platform", value: "iOS")
                     LabeledContent("Mode", value: "Standalone")
                 }
