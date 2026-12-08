@@ -361,12 +361,11 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def safe_url(url):
-
-        return url.toString(
-            QUrl.UrlFormattingOption.RemoveUserInfo
-            | QUrl.UrlFormattingOption.RemoveQuery
-            | QUrl.UrlFormattingOption.RemoveFragment
-    )
+        safe = QUrl(url)
+        safe.setUserInfo(None)
+        safe.setQuery(None)
+        safe.setFragment(None)
+        return safe.toString()
 
     def write_log(self, message):
 
