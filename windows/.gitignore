@@ -22,3 +22,6 @@ logs/
 
 # Local browser profiles
 browser_profiles/
+data/
+backup/
+*.bak
