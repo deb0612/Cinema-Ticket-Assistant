@@ -1,0 +1,25 @@
+name: CinemaAssistant
+
+options:
+  bundleIdPrefix: com.deb0612
+  deploymentTarget:
+    iOS: "16.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  CinemaAssistant:
+    type: application
+    platform: iOS
+    sources:
+      - CinemaAssistant
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.deb0612.CinemaAssistant
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Cinema Assistant
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES

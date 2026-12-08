@@ -1,0 +1,16 @@
+.DS_Store
+__pycache__/
+*.pyc
+venv/
+.venv/
+build/
+dist/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.p12
+*.p8
+*.mobileprovision
+.env
+browser_profiles/
+logs/
