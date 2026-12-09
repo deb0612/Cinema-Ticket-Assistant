@@ -1,4 +1,4 @@
-﻿from html.parser import HTMLParser
+from html.parser import HTMLParser
 from collections import defaultdict, Counter
 from math import isclose
 
@@ -18,7 +18,7 @@ from windows.cinemas.showtimes_geometry import (
 )
 
 
-PARSER_VERSION = "1.0.0"
+PARSER_VERSION = "1.1.0"
 
 
 class ShowtimesHTMLParser(HTMLParser):
@@ -145,7 +145,7 @@ def infer_horizontal_pitch(rows):
     return pitch
 
 
-def parse_showtimes_html(html, session_id=""):
+def parse_showtimes_html(html, session_id="", *, diagnostic_only=False):
 
     result = SeatMap(
         source=SeatSource.SHOWTIMES,
@@ -344,6 +344,22 @@ def parse_showtimes_html(html, session_id=""):
                 result.seats.append(seat)
 
                 previous = geometry
+
+        if diagnostic_only is True:
+            ids = [seat.seat_id for seat in result.seats]
+
+            if (
+                not ids
+                or any(not seat_id.strip() for seat_id in ids)
+                or len(ids) != len(set(ids))
+                or any(seat.source != result.source for seat in result.seats)
+            ):
+                return fail("Invalid diagnostic seat map")
+
+            result.session_id = ""
+            result.status = SeatMapStatus.UNKNOWN
+            result.message = "Diagnostic only; session unverified"
+            return result
 
         result.status = SeatMapStatus.READY
 

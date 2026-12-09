@@ -26,6 +26,11 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from windows.storage.database import TaskDatabase
 from windows.core.task_model import TaskStatus
 from windows.ui.task_dialog import TaskDialog
+from windows.browser.live_capture import LiveCaptureEngine
+from windows.browser.page_detector import PageDetector
+from windows.browser.capture_diagnostics import CaptureDiagnosticAnalyzer
+from windows.browser.session_metadata_probe import SessionMetadataProbe
+from windows.core.capture_model import CaptureRequest, CaptureStatus
 
 
 VERSION = "0.1.0"
@@ -50,6 +55,12 @@ class MainWindow(QMainWindow):
         self.create_toolbar()
         self.create_main_layout()
         self.create_status_bar()
+        self.capture_engine = LiveCaptureEngine(self.browser, self)
+        self._capture_closing = False
+        self._capture_request_id = None
+        self.capture_engine.capture_finished.connect(
+            self.on_capture_finished
+        )
         self.connect_browser_signals()
         self.apply_styles()
 
@@ -176,6 +187,12 @@ class MainWindow(QMainWindow):
         layout.addWidget(title)
 
         self.task_list = QListWidget()
+        self.task_list.setStyleSheet(
+            "QListWidget { "
+            "border: 1px solid #cccccc; "
+            "border-radius: 4px; "
+            "}"
+        )
         layout.addWidget(self.task_list)
 
         self.task_count = QLabel("任務數量：0")
@@ -230,6 +247,12 @@ class MainWindow(QMainWindow):
         external_button.clicked.connect(self.open_external)
         navigation.addWidget(external_button)
 
+        self.capture_button = QPushButton("擷取頁面")
+        self.capture_button.setEnabled(False)
+        self.capture_button.setToolTip("唯讀擷取目前選位頁面，不會購票")
+        self.capture_button.clicked.connect(self.capture_current_page)
+        navigation.addWidget(self.capture_button)
+
         navigation.addStretch()
 
         layout.addLayout(navigation)
@@ -245,6 +268,18 @@ class MainWindow(QMainWindow):
 
         self.browser_status = QLabel("等待開啟影城網站")
         layout.addWidget(self.browser_status)
+
+        self.capture_status = QLabel("擷取狀態：待命")
+        layout.addWidget(self.capture_status)
+
+        self.diagnostic_status = QLabel(
+            "診斷結果：尚未擷取"
+        )
+        self.diagnostic_status.setTextFormat(
+            Qt.TextFormat.PlainText
+        )
+        self.diagnostic_status.setWordWrap(True)
+        layout.addWidget(self.diagnostic_status)
 
         layout.addWidget(self.browser, 1)
 
@@ -316,6 +351,248 @@ class MainWindow(QMainWindow):
         self.browser.loadFinished.connect(
             self.load_finished
         )
+
+        self.browser.loadStarted.connect(self.update_capture_action)
+        self.browser.loadFinished.connect(self.update_capture_action)
+        self.browser.urlChanged.connect(self.update_capture_action)
+
+        self.browser.loadStarted.connect(
+            self.invalidate_capture_diagnostics
+        )
+        self.browser.urlChanged.connect(
+            self.invalidate_capture_diagnostics
+        )
+
+    def invalidate_capture_diagnostics(self, *args):
+        if self._capture_closing:
+            return
+
+        self._capture_request_id = None
+
+        self.capture_status.setText(
+            "擷取狀態：待命"
+        )
+
+        self.diagnostic_status.setText(
+            "診斷結果：頁面已變更，請重新擷取"
+        )
+
+        self.update_capture_action()
+
+    def update_capture_action(self, *args):
+        engine = self.capture_engine
+        enabled = False
+        if not self._capture_closing and not engine.is_busy and engine.is_page_loaded:
+            try:
+                detection = PageDetector.detect(engine._current_url())
+                enabled = detection.is_seat_page_candidate
+            except Exception:
+                enabled = False
+        self.capture_button.setEnabled(enabled)
+
+    def capture_current_page(self):
+        if self._capture_closing or self.capture_engine.is_busy:
+            return False
+        try:
+            detection = PageDetector.detect(
+                self.capture_engine._current_url()
+            )
+        except Exception:
+            self.write_log("Capture: URL inspection failed")
+            return False
+        if not detection.is_seat_page_candidate:
+            self.write_log("Capture: unsupported page")
+            return False
+
+        # Diagnostic only: not associated with a verified booking task.
+        request = CaptureRequest(
+            task_id="MANUAL-DIAGNOSTIC",
+            expected_source=detection.source
+        )
+        self._capture_request_id = request.request_id
+        self.capture_button.setEnabled(False)
+        self.capture_status.setText("擷取狀態：擷取中")
+        self.diagnostic_status.setText(
+            "診斷結果：分析等待中"
+        )
+        self.write_log("Capture requested (read-only diagnostic)")
+        return self.capture_engine.capture(request)
+
+    def on_capture_finished(self, result):
+        if self._capture_closing:
+            return
+        if result.request_id != self._capture_request_id:
+            return
+        self._capture_request_id = None
+        self.capture_status.setText(
+            f"擷取狀態：{result.status.value}"
+        )
+        self.write_log(f"Capture status: {result.status.value}")
+        if result.is_success:
+            snapshot = result.snapshot
+            self.write_log(f"Capture source: {snapshot.source.value}")
+            self.write_log(f"Capture HTML length: {snapshot.html_length}")
+            self.write_log("Session verification pending")
+            self.capture_status.setText("擷取狀態：成功（場次未驗證）")
+            self.run_capture_diagnostics(result)
+
+        else:
+            self.diagnostic_status.setText(
+                "診斷結果：擷取未成功"
+            )
+
+        # Do not retain or persist raw HTML in the GUI.
+        self.update_capture_action()
+
+    def run_capture_diagnostics(self, result):
+
+        if self._capture_closing:
+            return
+
+        try:
+            engine = self.capture_engine
+            snapshot = result.snapshot
+            navigation_id = engine.navigation_id
+
+            if (
+                not engine.is_page_loaded
+                or snapshot.navigation_id != navigation_id
+                or not snapshot.is_fresh()
+            ):
+                self.diagnostic_status.setText(
+                    "診斷結果：頁面已變更或資料已過期"
+                )
+                self.write_log("Diagnostics rejected: stale page")
+                return
+
+            seat_report = CaptureDiagnosticAnalyzer.analyze(
+                result,
+                current_navigation_id=navigation_id,
+            )
+
+            metadata_report = SessionMetadataProbe.analyze(
+                result,
+                current_navigation_id=navigation_id,
+            )
+
+            if (
+                self._capture_closing
+                or not engine.is_page_loaded
+                or engine.navigation_id != navigation_id
+                or not snapshot.is_fresh()
+            ):
+                self.diagnostic_status.setText(
+                    "診斷結果：頁面已變更或資料已過期"
+                )
+                self.write_log("Diagnostics discarded: stale page")
+                return
+
+            self.write_log(
+                f"Seat diagnostic status: {seat_report.status.value}"
+            )
+
+            if seat_report.is_success:
+
+                self.write_log(
+                    f"Total seats: {seat_report.total_seats}"
+                )
+                self.write_log(
+                    f"Available seats: {seat_report.available_seats}"
+                )
+                self.write_log(
+                    f"Occupied seats: {seat_report.occupied_seats}"
+                )
+                self.write_log(
+                    f"Reserved seats: {seat_report.reserved_seats}"
+                )
+                self.write_log(
+                    f"Selected seats: {seat_report.selected_seats}"
+                )
+                self.write_log(
+                    f"Disabled seats: {seat_report.disabled_seats}"
+                )
+                self.write_log(
+                    f"Unknown seats: {seat_report.unknown_seats}"
+                )
+
+                seat_text = (
+                    f"總座位：{seat_report.total_seats} | "
+                    f"可選：{seat_report.available_seats} | "
+                    f"已占用：{seat_report.occupied_seats} | "
+                    f"保留：{seat_report.reserved_seats} | "
+                    f"已選：{seat_report.selected_seats} | "
+                    f"停用：{seat_report.disabled_seats} | "
+                    f"未知：{seat_report.unknown_seats}"
+                )
+
+            else:
+                seat_text = (
+                    f"座位解析：{seat_report.status.value}"
+                )
+
+            self.write_log(
+                f"Metadata probe status: {metadata_report.status.value}"
+            )
+
+            if metadata_report.is_success:
+
+                self.write_log(
+                    f"Metadata candidates: "
+                    f"{metadata_report.candidate_count}"
+                )
+
+                categories = (
+                    ", ".join(metadata_report.detected_categories)
+                    or "NONE"
+                )
+
+                self.write_log(
+                    f"Metadata categories: {categories}"
+                )
+
+                for candidate in metadata_report.candidates:
+                    self.write_log(
+                        f"Metadata field: {candidate.category}/"
+                        f"{candidate.field_name} "
+                        f"x{candidate.occurrence_count}"
+                    )
+
+                metadata_text = (
+                    f"場次候選欄位："
+                    f"{metadata_report.candidate_count}"
+                )
+
+            else:
+                metadata_text = (
+                    f"場次欄位解析：{metadata_report.status.value}"
+                )
+
+            self.write_log("Session verified: False")
+            self.write_log("Booking ready: False")
+
+            self.diagnostic_status.setText(
+                "診斷結果（擷取當下）："
+                + seat_text
+                + chr(10)
+                + metadata_text
+                + " | 場次未驗證 | 不可自動購票"
+            )
+
+        except Exception:
+            self.diagnostic_status.setText(
+                "診斷結果：分析失敗"
+            )
+            self.write_log("Diagnostic analysis failed")
+
+    def closeEvent(self, event):
+        self._capture_closing = True
+        self._capture_request_id = None
+        self.capture_button.setEnabled(False)
+        self.capture_engine.cancel()
+        super().closeEvent(event)
+        if not event.isAccepted():
+            self._capture_closing = False
+            self.update_capture_action()
 
     def open_website(self, url):
 
@@ -457,10 +734,7 @@ class MainWindow(QMainWindow):
                 padding: 5px;
             }
 
-            QListWidget {
-                border: 1px solid #cccccc;
-                border-radius: 4px;
-            }
+
 
             QPlainTextEdit {
                 font-family: Consolas;

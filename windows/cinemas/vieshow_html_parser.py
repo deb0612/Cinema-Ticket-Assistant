@@ -1,8 +1,9 @@
-﻿from html.parser import HTMLParser
+from html.parser import HTMLParser
 
 from windows.core.seat_model import (
     SeatMap,
     SeatMapStatus,
+    SeatType,
     SeatSource
 )
 
@@ -11,7 +12,7 @@ from windows.cinemas.vieshow_adapter import (
 )
 
 
-PARSER_VERSION = "1.0.0"
+PARSER_VERSION = "1.1.0"
 
 
 class VieshowHTMLParser(HTMLParser):
@@ -153,7 +154,7 @@ class VieshowHTMLParser(HTMLParser):
             self.in_p = False
 
 
-def parse_vieshow_html(html, session_id=""):
+def parse_vieshow_html(html, session_id="", *, diagnostic_only=False):
 
     parser = VieshowHTMLParser()
 
@@ -221,6 +222,25 @@ def parse_vieshow_html(html, session_id=""):
             result.seats.append(seat)
 
             previous_was_seat = True
+
+    if diagnostic_only is True:
+        ids = [seat.seat_id for seat in result.seats]
+
+        if (
+            not ids
+            or any(not seat_id.strip() for seat_id in ids)
+            or len(ids) != len(set(ids))
+            or any(seat.source != result.source for seat in result.seats)
+        ):
+            result.seats.clear()
+            result.status = SeatMapStatus.ERROR
+            result.message = "Invalid diagnostic seat map"
+            return result
+
+        result.session_id = ""
+        result.status = SeatMapStatus.UNKNOWN
+        result.message = "Diagnostic only; session unverified"
+        return result
 
     result.status = SeatMapStatus.READY
 
