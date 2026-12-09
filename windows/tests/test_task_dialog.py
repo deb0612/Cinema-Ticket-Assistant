@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from PySide6.QtWidgets import (
@@ -51,7 +51,7 @@ def main():
     )
 
     check(
-        settings(dialog) == ("愛心票", 2, True),
+        settings(dialog) == ("全票", 1, False),
         "02 Vieshow defaults"
     )
 
@@ -69,7 +69,7 @@ def main():
     )
 
     check(
-        settings(dialog) == ("愛心票", 2, True),
+        settings(dialog) == ("全票", 1, False),
         "04 Switch back to Vieshow"
     )
 
@@ -179,7 +179,7 @@ def main():
     editor = TaskDialog(task)
 
     check(
-        settings(editor) == ("愛心票", 2, True)
+        settings(editor) == ("全票", 1, False)
         and editor.movie_name.text() == "Test Movie"
         and editor.interval.currentData() == 120,
         "16 Load existing task"
@@ -207,7 +207,7 @@ def main():
 
     check(
         task.movie_name == "Test Movie"
-        and task.ticket_count == 2,
+        and task.ticket_count == 1,
         "19 Preserve original task"
     )
 

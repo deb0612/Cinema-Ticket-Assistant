@@ -1,4 +1,4 @@
-﻿import sqlite3
+import sqlite3
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -79,9 +79,9 @@ def main():
         restored_b = db.get_task(task_b.task_id)
 
         check(
-            restored.ticket_type == "愛心票"
-            and restored.ticket_count == 2
-            and restored.monitoring.require_adjacent_seats
+            restored.ticket_type == "全票"
+            and restored.ticket_count == 1
+            and not restored.monitoring.require_adjacent_seats
             and restored_b is not None
             and restored_b.ticket_type == "全票"
             and restored_b.ticket_count == 1

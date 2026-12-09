@@ -199,8 +199,8 @@ class TaskDialog(QDialog):
         self.ticket_type.setEditable(True)
 
         self.ticket_type.addItems([
-            "愛心票",
             "全票",
+            "愛心票",
             "學生票",
             "敬老票",
             "其他"
@@ -218,6 +218,7 @@ class TaskDialog(QDialog):
         self.seat_preference.setEditable(True)
 
         self.seat_preference.addItems([
+            "有位就買",
             "中間區域優先",
             "後排優先",
             "前排優先",
@@ -469,6 +470,10 @@ class TaskDialog(QDialog):
 
         self.require_adjacent.setChecked(
             defaults.monitoring.require_adjacent_seats
+        )
+
+        self.seat_preference.setCurrentText(
+            defaults.seat_preference
         )
 
     @staticmethod

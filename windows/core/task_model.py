@@ -1,9 +1,9 @@
-﻿from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from enum import Enum
 from uuid import uuid4
 
-MODEL_VERSION = "1.0.0"
+MODEL_VERSION = "1.1.0"
 
 
 class Cinema(str, Enum):
@@ -45,7 +45,7 @@ class MonitoringSettings:
     interval_seconds: int = 60
     duration_hours: int = 6
 
-    require_adjacent_seats: bool = True
+    require_adjacent_seats: bool = False
 
     sound_enabled: bool = True
     notification_enabled: bool = True
@@ -80,10 +80,10 @@ class BookingTask:
         default_factory=list
     )
 
-    ticket_type: str = "愛心票"
-    ticket_count: int = 2
+    ticket_type: str = "全票"
+    ticket_count: int = 1
 
-    seat_preference: str = "中間區域優先"
+    seat_preference: str = "有位就買"
 
     bonus_priority: str = BonusPriority.NORMAL.value
     bonus_notes: str = ""
@@ -105,16 +105,14 @@ class BookingTask:
 
     def apply_cinema_defaults(self):
 
-        if self.cinema == Cinema.VIESHOW.value:
-
-            self.ticket_type = "愛心票"
-            self.ticket_count = 2
-            self.monitoring.require_adjacent_seats = True
-
-        elif self.cinema == Cinema.SHOWTIMES.value:
+        if self.cinema in (
+            Cinema.VIESHOW.value,
+            Cinema.SHOWTIMES.value
+        ):
 
             self.ticket_type = "全票"
             self.ticket_count = 1
+            self.seat_preference = "有位就買"
             self.monitoring.require_adjacent_seats = False
 
     def touch(self):
