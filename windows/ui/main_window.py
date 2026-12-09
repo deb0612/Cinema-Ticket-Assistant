@@ -1,4 +1,4 @@
-
+﻿
 import re
 from datetime import datetime
 
@@ -708,43 +708,147 @@ class MainWindow(QMainWindow):
 
     def apply_styles(self):
 
-        self.setStyleSheet("""
-            QWidget {
-                font-family: "Microsoft JhengHei UI";
-                font-size: 13px;
-            }
+        """
+        Apply styles only to explicit native GUI controls.
 
-            QLabel#sectionTitle {
-                font-size: 16px;
-                font-weight: bold;
-                padding: 5px;
-            }
+        Keep the MainWindow and WebEngine ancestry free
+        of global stylesheets to avoid popup conflicts.
+        """
 
-            QPushButton {
-                padding: 6px 12px;
-                min-height: 24px;
-            }
+        from PySide6.QtGui import QFont, QColor, QPalette
+        from PySide6.QtWidgets import (
+            QWidget,
+            QLabel,
+            QPushButton,
+            QToolBar,
+            QLineEdit,
+            QPlainTextEdit,
+            QSplitter,
+            QSplitterHandle,
+            QListWidget,
+        )
+        from PySide6.QtWebEngineWidgets import QWebEngineView
 
-            QToolBar {
-                spacing: 6px;
-                padding: 6px;
-            }
+        self.setStyleSheet("")
 
-            QLineEdit {
-                padding: 5px;
-            }
+        def contains_webengine(widget):
 
+            return (
+                isinstance(widget, QWebEngineView)
+                or bool(widget.findChildren(QWebEngineView))
+            )
 
+        def inside_webengine(widget):
 
-            QPlainTextEdit {
-                font-family: Consolas;
-                font-size: 12px;
-            }
+            parent = widget
 
-            QSplitter::handle {
-                background-color: #dddddd;
-            }
-        """)
+            while parent is not None:
+
+                if isinstance(parent, QWebEngineView):
+                    return True
+
+                parent = parent.parentWidget()
+
+            return False
+
+        def safe_native_control(widget):
+
+            return (
+                not contains_webengine(widget)
+                and not inside_webengine(widget)
+            )
+
+        base_font = QFont("Microsoft JhengHei UI")
+        base_font.setPixelSize(13)
+
+        text_font = QFont("Consolas")
+        text_font.setPixelSize(12)
+
+        control_types = (
+            QLabel,
+            QPushButton,
+            QToolBar,
+            QLineEdit,
+            QPlainTextEdit,
+            QListWidget,
+        )
+
+        for widget in self.findChildren(QWidget):
+
+            if not isinstance(widget, control_types):
+                continue
+
+            if not safe_native_control(widget):
+                continue
+
+            if isinstance(widget, QPlainTextEdit):
+                widget.setFont(text_font)
+            else:
+                widget.setFont(base_font)
+
+            if isinstance(widget, QLabel):
+
+                if widget.objectName() == "sectionTitle":
+
+                    widget.setStyleSheet(
+                        "font-size: 16px; "
+                        "font-weight: bold; "
+                        "padding: 5px;"
+                    )
+
+            elif isinstance(widget, QPushButton):
+
+                widget.setStyleSheet(
+                    "padding: 6px 12px; "
+                    "min-height: 24px;"
+                )
+
+            elif isinstance(widget, QToolBar):
+
+                widget.setStyleSheet(
+                    "QToolBar { "
+                    "spacing: 6px; "
+                    "padding: 6px; "
+                    "}"
+                )
+
+            elif isinstance(widget, QLineEdit):
+
+                widget.setStyleSheet(
+                    "padding: 5px;"
+                )
+
+        for splitter in self.findChildren(QSplitter):
+
+            if inside_webengine(splitter):
+                continue
+
+            for index in range(1, splitter.count()):
+
+                handle = splitter.handle(index)
+
+                if not isinstance(handle, QSplitterHandle):
+                    continue
+
+                if not safe_native_control(handle):
+                    continue
+
+                palette = handle.palette()
+
+                palette.setColor(
+                    QPalette.ColorRole.Window,
+                    QColor("#dddddd")
+                )
+
+                handle.setPalette(palette)
+                handle.setAutoFillBackground(True)
+
+        # Preserve existing local QListWidget and
+        # task detail title styles.
+        #
+        # Do not apply a stylesheet to MainWindow,
+        # centralWidget, browser containers, or
+        # QWebEngineView.
 
     # ========================================
     # SQLite database
