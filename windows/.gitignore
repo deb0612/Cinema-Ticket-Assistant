@@ -27,3 +27,5 @@ backup/
 *.bak
 
 /tests/fixtures/vieshow_live_seats.html
+
+/tests/fixtures/showtimes_live_seats.html
