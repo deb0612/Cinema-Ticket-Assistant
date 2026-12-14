@@ -475,6 +475,20 @@ class MainWindow(QMainWindow):
                 current_navigation_id=navigation_id,
             )
 
+
+            evidence_report = None
+
+            if snapshot.source.value == "VIESHOW":
+
+                from windows.browser.session_evidence_inspector import (
+                    SessionEvidenceInspector,
+                )
+
+                evidence_report = SessionEvidenceInspector.analyze(
+                    result,
+                    current_navigation_id=navigation_id,
+                )
+
             if (
                 self._capture_closing
                 or not engine.is_page_loaded
@@ -565,6 +579,58 @@ class MainWindow(QMainWindow):
             else:
                 metadata_text = (
                     f"場次欄位解析：{metadata_report.status.value}"
+                )
+
+            if evidence_report is not None:
+
+                self.write_log(
+                    f"Evidence inspector status: "
+                    f"{evidence_report.status.value}"
+                )
+
+                if evidence_report.is_success:
+
+                    self.write_log(
+                        f"Evidence candidates: "
+                        f"{evidence_report.candidate_count}"
+                    )
+
+                    evidence_categories = (
+                        ", ".join(
+                            evidence_report.detected_categories
+                        )
+                        or "NONE"
+                    )
+
+                    self.write_log(
+                        f"Evidence categories: "
+                        f"{evidence_categories}"
+                    )
+
+                    self.write_log(
+                        f"Evidence JSON blocks: "
+                        f"{evidence_report.json_blocks}"
+                    )
+
+                    self.write_log(
+                        f"Evidence skipped JSON blocks: "
+                        f"{evidence_report.skipped_json_blocks}"
+                    )
+
+                    for item in evidence_report.candidates:
+
+                        self.write_log(
+                            f"Evidence field: "
+                            f"{item.category}/{item.field_name} "
+                            f"[{item.location.value}] "
+                            f"element={item.element_type} "
+                            f"x{item.occurrence_count}"
+                        )
+
+            else:
+
+                self.write_log(
+                    "Evidence inspector: NOT_ENABLED"
                 )
 
             self.write_log("Session verified: False")
