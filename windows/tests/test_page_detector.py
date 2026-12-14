@@ -72,7 +72,7 @@ class PageDetectorTests(unittest.TestCase):
     # ========================================
 
     def test_01_detector_version(self):
-        self.assertEqual(DETECTOR_VERSION, "1.0.1")
+        self.assertEqual(DETECTOR_VERSION, "1.0.2")
 
     def test_02_allowed_hosts(self):
         self.assertEqual(
@@ -87,7 +87,7 @@ class PageDetectorTests(unittest.TestCase):
     def test_03_supported_seat_pages(self):
         self.assertEqual(
             len(PageDetector.SEAT_PAGE_PATHS),
-            2
+            3
         )
 
     def test_04_page_types_and_default_result(self):
@@ -433,6 +433,129 @@ class PageDetectorTests(unittest.TestCase):
             self.assertNotIn("SECRET_TOKEN", output)
             self.assertNotIn("SECRET_FRAGMENT", output)
 
+
+
+
+    # LiveTicketT2 compatibility (v1.0.2)
+
+    def test_41_live_ticket_seat_page(self):
+
+        self.assert_page(
+            "https://sales.vscinemas.com.tw"
+            "/LiveTicketT2/Home/SelectSeats",
+            PageType.SEAT_PAGE_CANDIDATE,
+            SeatSource.VIESHOW,
+            SeatSource.VIESHOW
+        )
+
+    def test_42_live_ticket_query_and_fragment(self):
+
+        result = self.assert_page(
+            "https://sales.vscinemas.com.tw"
+            "/LiveTicketT2/Home/SelectSeats"
+            "?token=TEST_PRIVATE_TOKEN"
+            "#TEST_PRIVATE_FRAGMENT",
+            PageType.SEAT_PAGE_CANDIDATE,
+            SeatSource.VIESHOW
+        )
+
+        self.assertEqual(
+            result.origin,
+            "https://sales.vscinemas.com.tw"
+        )
+
+        for output in (
+            repr(result),
+            str(result.summary())
+        ):
+            self.assertNotIn(
+                "TEST_PRIVATE_TOKEN", output
+            )
+            self.assertNotIn(
+                "TEST_PRIVATE_FRAGMENT", output
+            )
+
+    def test_43_live_ticket_wrong_source(self):
+
+        self.assert_page(
+            "https://sales.vscinemas.com.tw"
+            "/LiveTicketT2/Home/SelectSeats",
+            PageType.SOURCE_MISMATCH,
+            SeatSource.VIESHOW,
+            SeatSource.SHOWTIMES
+        )
+
+    def test_44_live_ticket_wrong_official_host(self):
+
+        self.assert_page(
+            "https://www.vscinemas.com.tw"
+            "/LiveTicketT2/Home/SelectSeats",
+            PageType.CINEMA_OTHER,
+            SeatSource.VIESHOW
+        )
+
+    def test_45_live_ticket_spoofed_host(self):
+
+        self.assert_page(
+            "https://sales.vscinemas.com.tw.example.com"
+            "/LiveTicketT2/Home/SelectSeats",
+            PageType.UNSUPPORTED_SOURCE
+        )
+
+    def test_46_live_ticket_insecure_url(self):
+
+        self.assert_page(
+            "http://sales.vscinemas.com.tw"
+            "/LiveTicketT2/Home/SelectSeats",
+            PageType.INVALID_URL
+        )
+
+    def test_47_live_ticket_modified_path(self):
+
+        base = (
+            "https://sales.vscinemas.com.tw"
+            "/LiveTicketT2/Home/SelectSeats"
+        )
+
+        for url in (
+            base + "/",
+            base + "Extra",
+            base + "/other",
+            base.replace("SelectSeats", "selectSeats"),
+            base.replace("SelectSeats", "%53electSeats"),
+            base.replace("LiveTicketT2", "OtherTicketT2"),
+        ):
+            with self.subTest(url=url):
+                self.assert_page(
+                    url,
+                    PageType.CINEMA_OTHER,
+                    SeatSource.VIESHOW
+                )
+
+    def test_48_live_ticket_invalid_credentials(self):
+
+        self.assert_page(
+            "https://user:pass@sales.vscinemas.com.tw"
+            "/LiveTicketT2/Home/SelectSeats",
+            PageType.INVALID_URL
+        )
+
+    def test_49_live_ticket_invalid_port(self):
+
+        self.assert_page(
+            "https://sales.vscinemas.com.tw:8080"
+            "/LiveTicketT2/Home/SelectSeats",
+            PageType.INVALID_URL
+        )
+
+    def test_50_live_ticket_default_https_port(self):
+
+        self.assert_page(
+            "https://SALES.VSCINEMAS.COM.TW:443"
+            "/LiveTicketT2/Home/SelectSeats",
+            PageType.SEAT_PAGE_CANDIDATE,
+            SeatSource.VIESHOW
+        )
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

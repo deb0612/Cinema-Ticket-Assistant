@@ -6,7 +6,7 @@ from windows.core.seat_model import SeatSource
 from windows.core.capture_model import safe_page_origin
 
 
-DETECTOR_VERSION = "1.0.1"
+DETECTOR_VERSION = "1.0.2"
 
 
 class PageType(str, Enum):
@@ -65,6 +65,10 @@ class PageDetector:
         (
             "sales.vscinemas.com.tw",
             "/VieShowTicketT2/Home/SelectSeats"
+        ),
+        (
+            "sales.vscinemas.com.tw",
+            "/LiveTicketT2/Home/SelectSeats"
         ),
         (
             "www.showtimes.com.tw",
