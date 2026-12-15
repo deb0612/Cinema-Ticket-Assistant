@@ -1,4 +1,4 @@
-﻿"""Read-only session identity extraction framework."""
+"""Read-only session identity extraction framework."""
 
 from windows.core.capture_model import (
     CaptureResult,
@@ -20,7 +20,7 @@ from windows.core.session_extraction_model import (
 from windows.browser.page_detector import PageDetector
 
 
-EXTRACTOR_VERSION = "1.0.1"
+EXTRACTOR_VERSION = "1.1.0"
 
 MAX_HTML_LENGTH = 5_000_000
 
@@ -262,6 +262,51 @@ class SessionIdentityExtractor:
                 ExtractionStatus.ERROR,
                 "Session identity extraction failed",
             )
+
+
+    @classmethod
+    def inspect_candidates(
+        cls,
+        capture,
+        *,
+        current_navigation_id=None,
+        max_age_seconds=DEFAULT_SNAPSHOT_MAX_AGE,
+        now=None,
+    ):
+        """Experimental diagnostics; never return verified identity."""
+
+        from windows.browser.vieshow_session_parser import (
+            SessionCandidates,
+            parse_vieshow_session_candidates,
+        )
+
+        try:
+            validation = cls.extract(
+                capture,
+                current_navigation_id=current_navigation_id,
+                max_age_seconds=max_age_seconds,
+                now=now,
+            )
+
+            if validation.status is not ExtractionStatus.NO_EVIDENCE:
+                return SessionCandidates(validation.status.value)
+
+            snapshot = capture.snapshot
+
+            if snapshot.source is not SeatSource.VIESHOW:
+                return SessionCandidates("NOT_ENABLED")
+
+            report = parse_vieshow_session_candidates(snapshot.html)
+
+            final_time = utc_now() if now is None else now
+
+            if not snapshot.is_fresh(max_age_seconds, final_time):
+                return SessionCandidates("STALE")
+
+            return report
+
+        except Exception:
+            return SessionCandidates("ERROR")
 
     @staticmethod
     def _extract_vieshow(snapshot):

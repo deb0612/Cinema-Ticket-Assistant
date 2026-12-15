@@ -1,4 +1,4 @@
-﻿"""Regression tests for the recovered session identity extractor."""
+"""Regression tests for the recovered session identity extractor."""
 
 import unittest
 
@@ -108,7 +108,7 @@ class TestSessionIdentityExtractor(unittest.TestCase):
     def test_01_extractor_version(self):
 
         self.assertEqual(
-            EXTRACTOR_VERSION, "1.0.1"
+            EXTRACTOR_VERSION, "1.1.0"
         )
 
     def test_02_default_configuration(self):

@@ -1,4 +1,4 @@
-﻿
+
 import re
 from datetime import datetime
 
@@ -520,6 +520,7 @@ class MainWindow(QMainWindow):
 
             evidence_report = None
             dom_report = None
+            session_candidate_report = None
 
             if snapshot.source.value == "VIESHOW":
 
@@ -541,6 +542,17 @@ class MainWindow(QMainWindow):
                     current_navigation_id=navigation_id,
                 )
 
+                from windows.browser.session_identity_extractor import (
+                    SessionIdentityExtractor,
+                )
+
+                session_candidate_report = (
+                    SessionIdentityExtractor.inspect_candidates(
+                        result,
+                        current_navigation_id=navigation_id,
+                    )
+                )
+
             if (
                 self._capture_closing
                 or not engine.is_page_loaded
@@ -552,6 +564,28 @@ class MainWindow(QMainWindow):
                 )
                 self.write_log("Diagnostics discarded: stale page")
                 return
+
+            if session_candidate_report is not None:
+
+                self.write_log(
+                    "Session candidate status: "
+                    + session_candidate_report.status
+                )
+
+                fields = (
+                    ", ".join(
+                        session_candidate_report.detected_fields
+                    )
+                    or "NONE"
+                )
+
+                self.write_log(
+                    "Session candidate fields: " + fields
+                )
+
+                self.write_log(
+                    "Session candidate verification: DISABLED"
+                )
 
             self.write_log(
                 f"Seat diagnostic status: {seat_report.status.value}"
