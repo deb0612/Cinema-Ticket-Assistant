@@ -34,6 +34,7 @@ from windows.core.capture_model import CaptureRequest, CaptureStatus
 
 
 VERSION = "0.1.0"
+BROWSER_MODE_VERSION = "1.0.0"
 
 CINEMAS = {
     "威秀影城": "https://www.vscinemas.com.tw/",
@@ -219,6 +220,12 @@ class MainWindow(QMainWindow):
         navigation = QHBoxLayout()
 
         self.browser = QWebEngineView()
+        self.browser.setAttribute(
+            Qt.WidgetAttribute.WA_DeleteOnClose, False
+        )
+
+        self._browser_mode = "EMBEDDED"
+        self._browser_layout = layout
 
         for name, url in CINEMAS.items():
 
@@ -281,6 +288,41 @@ class MainWindow(QMainWindow):
         self.diagnostic_status.setWordWrap(True)
         layout.addWidget(self.diagnostic_status)
 
+        mode_controls = QHBoxLayout()
+
+        self.browser_mode_label = QLabel(
+            "Browser Mode: EMBEDDED"
+        )
+        mode_controls.addWidget(self.browser_mode_label)
+
+        self.browser_mode_button = QPushButton(
+            "Detach Browser"
+        )
+        self.browser_mode_button.clicked.connect(
+            self.toggle_browser_mode
+        )
+        mode_controls.addWidget(self.browser_mode_button)
+
+        self.show_browser_button = QPushButton(
+            "Show Browser"
+        )
+        self.show_browser_button.clicked.connect(
+            self.show_browser_window
+        )
+        self.show_browser_button.setEnabled(False)
+        mode_controls.addWidget(self.show_browser_button)
+
+        mode_controls.addStretch()
+        layout.addLayout(mode_controls)
+
+        self.browser_placeholder = QLabel(
+            "Detached browser is active. "
+            "Use Show Browser to reopen its window."
+        )
+        self.browser_placeholder.setWordWrap(True)
+        self.browser_placeholder.hide()
+
+        layout.addWidget(self.browser_placeholder, 1)
         layout.addWidget(self.browser, 1)
 
         return panel
@@ -650,6 +692,106 @@ class MainWindow(QMainWindow):
             )
             self.write_log("Diagnostic analysis failed")
 
+    # ========================================
+    # Browser mode management
+    # ========================================
+
+    @property
+    def browser_mode(self):
+        return self._browser_mode
+
+    def toggle_browser_mode(self):
+        target = (
+            "EMBEDDED"
+            if self._browser_mode == "DETACHED"
+            else "DETACHED"
+        )
+        self.set_browser_mode(target)
+
+    def set_browser_mode(self, mode):
+
+        if mode not in ("EMBEDDED", "DETACHED"):
+            raise ValueError("Unsupported browser mode")
+
+        if self._capture_closing:
+            return False
+
+        if self.capture_engine.is_busy:
+            self.write_log(
+                "Browser mode switch blocked during capture"
+            )
+            return False
+
+        if mode == self._browser_mode:
+            if mode == "DETACHED":
+                self.show_browser_window()
+            return True
+
+        browser = self.browser
+        browser.hide()
+
+        if mode == "DETACHED":
+
+            self._browser_layout.removeWidget(browser)
+
+            browser.setParent(None)
+            browser.setWindowFlags(Qt.WindowType.Window)
+
+            browser.setWindowTitle(
+                "Cinema Ticket Assistant - Browser"
+            )
+            browser.resize(1400, 900)
+
+            self.browser_placeholder.show()
+
+            self.browser_mode_button.setText(
+                "Embed Browser"
+            )
+            self.show_browser_button.setEnabled(True)
+
+        else:
+
+            browser.setParent(
+                self._browser_layout.parentWidget()
+            )
+            browser.setWindowFlags(Qt.WindowType.Widget)
+
+            self._browser_layout.addWidget(browser, 1)
+
+            self.browser_placeholder.hide()
+
+            self.browser_mode_button.setText(
+                "Detach Browser"
+            )
+            self.show_browser_button.setEnabled(False)
+
+        self._browser_mode = mode
+
+        self.browser_mode_label.setText(
+            f"Browser Mode: {mode}"
+        )
+
+        browser.show()
+
+        if mode == "DETACHED":
+            browser.raise_()
+            browser.activateWindow()
+
+        self.write_log(f"Browser Mode: {mode}")
+
+        return True
+
+    def show_browser_window(self):
+
+        if self._capture_closing:
+            return
+
+        self.browser.show()
+
+        if self._browser_mode == "DETACHED":
+            self.browser.raise_()
+            self.browser.activateWindow()
+
     def closeEvent(self, event):
         self._capture_closing = True
         self._capture_request_id = None
@@ -659,6 +801,8 @@ class MainWindow(QMainWindow):
         if not event.isAccepted():
             self._capture_closing = False
             self.update_capture_action()
+        elif self._browser_mode == "DETACHED":
+            self.browser.close()
 
     def open_website(self, url):
 
@@ -677,6 +821,9 @@ class MainWindow(QMainWindow):
         )
 
         self.browser.setUrl(target)
+
+        if self._browser_mode == "DETACHED":
+            self.show_browser_window()
 
     def update_url(self, url):
 

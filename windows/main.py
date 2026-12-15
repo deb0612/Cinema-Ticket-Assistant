@@ -20,6 +20,7 @@ def main():
 
     window = MainWindow()
     window.show()
+    window.set_browser_mode("DETACHED")
 
     return app.exec()
 
