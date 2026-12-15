@@ -519,6 +519,7 @@ class MainWindow(QMainWindow):
 
 
             evidence_report = None
+            dom_report = None
 
             if snapshot.source.value == "VIESHOW":
 
@@ -527,6 +528,15 @@ class MainWindow(QMainWindow):
                 )
 
                 evidence_report = SessionEvidenceInspector.analyze(
+                    result,
+                    current_navigation_id=navigation_id,
+                )
+
+                from windows.browser.session_dom_inspector import (
+                    SessionDOMInspector,
+                )
+
+                dom_report = SessionDOMInspector.analyze(
                     result,
                     current_navigation_id=navigation_id,
                 )
@@ -673,6 +683,71 @@ class MainWindow(QMainWindow):
 
                 self.write_log(
                     "Evidence inspector: NOT_ENABLED"
+                )
+
+            if dom_report is not None:
+
+                self.write_log(
+                    f"DOM inspector status: "
+                    f"{dom_report.status.value}"
+                )
+
+                if dom_report.is_success:
+
+                    self.write_log(
+                        f"DOM candidates: "
+                        f"{dom_report.candidate_count}"
+                    )
+
+                    dom_categories = ", ".join(
+                        sorted({
+                            item.category
+                            for item in dom_report.candidates
+                        })
+                    ) or "NONE"
+
+                    self.write_log(
+                        f"DOM categories: {dom_categories}"
+                    )
+
+                    for item in dom_report.candidates:
+
+                        element_id = (
+                            item.element_id or "-"
+                        )
+
+                        classes = (
+                            ".".join(item.element_classes)
+                            or "-"
+                        )
+
+                        ancestors = (
+                            " > ".join(item.ancestor_path)
+                            or "-"
+                        )
+
+                        attribute = (
+                            item.attribute_name or "-"
+                        )
+
+                        self.write_log(
+                            f"DOM field: "
+                            f"{item.category}/{item.field_name} "
+                            f"tag={item.element_tag} "
+                            f"id={element_id} "
+                            f"class={classes} "
+                            f"attribute={attribute} "
+                            f"x{item.occurrence_count}"
+                        )
+
+                        self.write_log(
+                            f"DOM path: {ancestors}"
+                        )
+
+            else:
+
+                self.write_log(
+                    "DOM inspector: NOT_ENABLED"
                 )
 
             self.write_log("Session verified: False")
