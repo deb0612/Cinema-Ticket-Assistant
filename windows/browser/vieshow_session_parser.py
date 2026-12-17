@@ -5,7 +5,7 @@ from datetime import date
 from html.parser import HTMLParser
 import re
 
-PARSER_VERSION = "1.0.0"
+PARSER_VERSION = "1.0.1"
 MAX_HTML_LENGTH = 5_000_000
 MAX_NODES = 50_000
 MAX_DEPTH = 64
@@ -57,6 +57,7 @@ class Frame:
     classes: frozenset
     excluded: bool
     text: list = field(default_factory=list)
+    element_id: str = ""
 
 
 class CandidateParser(HTMLParser):
@@ -100,7 +101,10 @@ class CandidateParser(HTMLParser):
             or bool(self.stack and self.stack[-1].excluded)
         )
 
-        frame = Frame(tag, classes, excluded)
+        frame = Frame(
+            tag, classes, excluded,
+            element_id=attributes.get("id") or "",
+        )
 
         if not excluded and tag == "a":
             if any(f.tag == "form" for f in self.stack):
@@ -134,9 +138,40 @@ class CandidateParser(HTMLParser):
             return
 
         for frame in reversed(self.stack):
+            if frame.tag == "strong":
+                frame.text.append(data)
             if frame.tag in ("p", "h2"):
                 frame.text.append(data)
                 break
+
+    def is_movie_title_context(self):
+        # Only the observed active movie-information card is accepted.
+        ancestry = (
+            ("form", set()),
+            ("div", {"main", "col-lg-8", "col-sm-6"}),
+            ("div", {"tab-content", "clear-style"}),
+            ("div", {"tab-pane", "active"}),
+            ("div", {"listing-item", "mb-20"}),
+            ("div", {"row", "grid-space-0"}),
+            ("div", {"col-sm-9", "col-lg-7", "col-md-6", "col-xs-9"}),
+            ("h3", set()),
+        )
+        if len(self.stack) < len(ancestry):
+            return False
+
+        frames = self.stack[-len(ancestry):]
+
+        return (
+            frames[3].element_id == "pill-1"
+            and all(
+                frame.tag == tag and classes <= frame.classes
+                for frame, (tag, classes) in zip(frames, ancestry)
+            )
+            and not any(
+                {"dark-translucent-bg", "call-to-action"} & frame.classes
+                for frame in frames
+            )
+        )
 
     def handle_endtag(self, tag):
         if tag in VOID:
@@ -167,9 +202,10 @@ class CandidateParser(HTMLParser):
         if not in_form or not in_main or in_side:
             return
 
-        if frame.tag == "h2" and "title" in frame.classes:
-            if any("text-center" in f.classes for f in self.stack):
-                self.record("MOVIE_NAME", text)
+        if frame.tag == "strong" and self.is_movie_title_context():
+            movie = " ".join("".join(frame.text).split())
+            if movie not in ("\u9078\u64c7\u5ea7\u4f4d", "Select Seats"):
+                self.record("MOVIE_NAME", movie)
 
         if frame.tag != "p" or "text-primary" not in frame.classes:
             return
