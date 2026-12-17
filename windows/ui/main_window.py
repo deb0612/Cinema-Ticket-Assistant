@@ -553,6 +553,82 @@ class MainWindow(QMainWindow):
                     )
                 )
 
+            # Snapshot-only task diagnostics. Never auto-populate expected ID.
+            session_text = "場次候選欄位：未啟用"
+            task_match_status = "NOT_ENABLED"
+            observation_status = "NOT_REQUESTED"
+            task_session_status = "NOT_REQUESTED"
+
+            if session_candidate_report is not None:
+                session_text = (
+                    f"場次候選欄位："
+                    f"{len(session_candidate_report.detected_fields)}/7"
+                    f" ({session_candidate_report.status})"
+                )
+
+                if session_candidate_report.status != "CANDIDATE_COMPLETE":
+                    task_match_status = "CANDIDATES_UNAVAILABLE"
+                else:
+                    try:
+                        database = getattr(self, "database", None)
+                        get_selected_id = getattr(self, "selected_task_id", None)
+                        task_id = (
+                            get_selected_id()
+                            if database is not None and callable(get_selected_id)
+                            else None
+                        )
+                        task = (
+                            database.get_task(task_id)
+                            if task_id is not None
+                            else None
+                        )
+                        if task is None:
+                            task_match_status = "NO_TASK_SELECTED"
+                        else:
+                            from windows.browser.session_identity_bridge import (
+                                inspect_task_session,
+                            )
+
+                            task_report = inspect_task_session(
+                                result,
+                                task,
+                                current_navigation_id=navigation_id,
+                                expected=None,
+                            )
+                            task_session_status = task_report.status
+                            observation_status = task_report.observation.status
+                            task_match_status = (
+                                task_report.task_match.status.value
+                                if task_report.task_match is not None
+                                else "UNAVAILABLE"
+                            )
+                    except Exception:
+                        task_match_status = "TASK_INSPECTION_ERROR"
+                        observation_status = "ERROR"
+                        task_session_status = "ERROR"
+
+            task_labels = {
+                "CANDIDATE_MATCH": "條件符合（未驗證）",
+                "NO_TASK_SELECTED": "未選擇任務",
+                "INCOMPLETE_TASK": "任務條件未填完",
+                "SOURCE_MISMATCH": "影城品牌不符",
+                "CINEMA_MISMATCH": "影城地點不符",
+                "MOVIE_MISMATCH": "電影名稱不符",
+                "DATE_MISMATCH": "觀影日期不符",
+                "SHOWTIME_MISMATCH": "放映時間不符",
+                "CANDIDATES_UNAVAILABLE": "場次候選資料不足",
+                "NOT_ENABLED": "未啟用",
+                "UNAVAILABLE": "場次觀測資料不可用",
+                "TASK_INSPECTION_ERROR": "任務比對失敗",
+            }
+            task_text = (
+                "任務比對（擷取當下）："
+                + task_labels.get(task_match_status, task_match_status)
+                + f" [{task_match_status}]"
+            )
+            if task_session_status != "NOT_REQUESTED":
+                task_text += f" | {task_session_status}"
+
             if (
                 self._capture_closing
                 or not engine.is_page_loaded
@@ -658,13 +734,13 @@ class MainWindow(QMainWindow):
                     )
 
                 metadata_text = (
-                    f"場次候選欄位："
+                    f"Metadata 線索："
                     f"{metadata_report.candidate_count}"
                 )
 
             else:
                 metadata_text = (
-                    f"場次欄位解析：{metadata_report.status.value}"
+                    f"Metadata 解析：{metadata_report.status.value}"
                 )
 
             if evidence_report is not None:
@@ -784,6 +860,10 @@ class MainWindow(QMainWindow):
                     "DOM inspector: NOT_ENABLED"
                 )
 
+            self.write_log("Task observation status: " + observation_status)
+            self.write_log("Task match status: " + task_match_status)
+            self.write_log("Task session status: " + task_session_status)
+            self.write_log("Session comparison status: NOT_REQUESTED")
             self.write_log("Session verified: False")
             self.write_log("Booking ready: False")
 
@@ -792,6 +872,8 @@ class MainWindow(QMainWindow):
                 + seat_text
                 + chr(10)
                 + metadata_text
+                + " | " + session_text
+                + chr(10) + task_text
                 + " | 場次未驗證 | 不可自動購票"
             )
 
