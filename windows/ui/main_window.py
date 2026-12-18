@@ -2,7 +2,7 @@
 import re
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QUrl, QTimer
 from PySide6.QtGui import QAction, QDesktopServices
 from PySide6.QtWidgets import (
     QMainWindow,
@@ -59,6 +59,11 @@ class MainWindow(QMainWindow):
         self.capture_engine = LiveCaptureEngine(self.browser, self)
         from windows.browser.session_selection_tracker import SessionSelectionTracker
         self._session_selection_tracker = SessionSelectionTracker()
+        from windows.ui.seat_monitor_controller import SeatMonitorController
+        self._seat_monitor_controller = SeatMonitorController()
+        self._seat_monitor_timer = QTimer(self)
+        self._seat_monitor_timer.setInterval(1000)
+        self._seat_monitor_timer.timeout.connect(self._seat_monitor_tick)
         self._session_loaded_navigation_id = None
         self._capture_closing = False
         self._capture_request_id = None
@@ -137,6 +142,9 @@ class MainWindow(QMainWindow):
         self.toolbar_actions["刪除任務"].triggered.connect(
             self.delete_task
         )
+        self.toolbar_actions["開始監測"].triggered.connect(self.start_seat_monitor)
+        self.toolbar_actions["暫停監測"].triggered.connect(self.pause_seat_monitor)
+        self.toolbar_actions["停止監測"].triggered.connect(self.stop_seat_monitor)
 
     # ========================================
     # Main layout
@@ -418,9 +426,13 @@ class MainWindow(QMainWindow):
         self.browser.destroyed.connect(self._on_session_browser_destroyed)
 
     def _on_session_load_started(self):
+        if getattr(self, "_seat_monitor_controller", None) is not None:
+            self._monitor_abort("NAVIGATION_CHANGED")
         self._session_loaded_navigation_id = None
 
     def _on_session_url_changed(self, url):
+        if getattr(self, "_seat_monitor_controller", None) is not None:
+            self._monitor_abort("NAVIGATION_CHANGED")
         self._session_loaded_navigation_id = None
         tracker = self._session_selection_tracker
         if self._capture_closing:
@@ -474,8 +486,12 @@ class MainWindow(QMainWindow):
         except Exception:
             tracker.clear("INVALID_EVENT_CONTEXT")
             self.write_log("Session load event: INVALID_EVENT_CONTEXT")
+        if getattr(self, "_seat_monitor_controller", None) is not None:
+            self.update_capture_action()
 
     def _on_session_task_changed(self, *args):
+        if getattr(self, "_seat_monitor_controller", None) is not None:
+            self._monitor_abort("TASK_CHANGED")
         self._session_loaded_navigation_id = None
         tracker = self._session_selection_tracker
         if tracker.has_binding:
@@ -483,10 +499,150 @@ class MainWindow(QMainWindow):
             if not self._capture_closing:
                 self.invalidate_capture_diagnostics()
                 self.write_log("Session binding cleared: TASK_CHANGED")
+        if getattr(self, "_seat_monitor_controller", None) is not None:
+            self.update_capture_action()
 
     def _on_session_browser_destroyed(self, *args):
+        if getattr(self, "_seat_monitor_controller", None) is not None:
+            self._monitor_abort("BROWSER_DESTROYED")
         self._session_loaded_navigation_id = None
         self._session_selection_tracker.clear("BROWSER_DESTROYED")
+
+    def _monitor_current_context(self):
+        try:
+            engine = self.capture_engine
+            if (self._capture_closing or not engine.is_page_loaded
+                    or self._session_loaded_navigation_id != engine.navigation_id):
+                return None, None
+            task_id = self.selected_task_id()
+            task = self.database.get_task(task_id) if task_id is not None and self.database is not None else None
+            context = self._session_selection_tracker.monitor_context(
+                task, engine.navigation_id
+            )
+            return task, context
+        except Exception:
+            return None, None
+
+    def _monitor_update_actions(self):
+        c = self._seat_monitor_controller
+        try:
+            engine = self.capture_engine
+            tracker = self._session_selection_tracker
+            ready = (
+                not self._capture_closing and not c.active
+                and not engine.is_busy and engine.is_page_loaded
+                and tracker.has_binding
+                and self._session_loaded_navigation_id == engine.navigation_id
+                and getattr(self, "database", None) is not None
+                and self.selected_task_id() is not None
+            )
+            if ready:
+                _, context = self._monitor_current_context()
+                ready = context is not None
+            self.toolbar_actions["開始監測"].setEnabled(bool(ready))
+            self.toolbar_actions["暫停監測"].setEnabled(c.active and not self._capture_closing)
+            self.toolbar_actions["停止監測"].setEnabled((c.active or c.paused) and not self._capture_closing)
+        except Exception:
+            # A partially constructed or closing window must not enable monitoring.
+            for key in ("開始監測", "暫停監測", "停止監測"):
+                self.toolbar_actions[key].setEnabled(False)
+
+    def _monitor_publish(self, update):
+        c = self._seat_monitor_controller
+        timer = self._seat_monitor_timer
+        if self._capture_closing or not c.active:
+            timer.stop()
+        elif not timer.isActive():
+            timer.start()
+        if self._capture_closing:
+            return
+        if update is not None:
+            self.write_log("Monitor event: " + update.event)
+            self.write_log("Monitor state: " + update.state.value)
+            if update.available is not None:
+                self.write_log(f"Monitor available: {update.available}")
+            if update.notify:
+                self.write_log("Monitor count change/candidate (read-only; no booking)")
+            if update.adjacency_unconfirmed:
+                self.write_log("Monitor adjacency: UNCONFIRMED")
+        self.monitor_count.setText(
+            "監測中：" + str(int(c.active))
+        )
+        self.update_capture_action()
+
+    def _monitor_cancel_owned(self, request_id):
+        if request_id is not None and self._capture_request_id == request_id:
+            self._capture_request_id = None
+            self.capture_engine.cancel()
+            if not self._capture_closing:
+                self.capture_status.setText("擷取狀態：待命")
+                self.diagnostic_status.setText("診斷結果：監測擷取已取消")
+
+    def _monitor_abort(self, reason):
+        c = getattr(self, "_seat_monitor_controller", None)
+        if c is None or not c.active:
+            return
+        request_id = c.request_id
+        update = c.stop(reason)
+        self._monitor_cancel_owned(request_id)
+        self._monitor_publish(update)
+
+    def _monitor_dispatch(self):
+        c = self._seat_monitor_controller
+        if not c.awaiting_request:
+            return
+        try:
+            started = self.capture_current_page(monitor_request=True)
+        except Exception:
+            started = False
+        if not started and c.kind is not None:
+            self._monitor_abort("CAPTURE_NOT_STARTED")
+
+    def start_seat_monitor(self, *args):
+        c = self._seat_monitor_controller
+        if self._capture_closing or c.active or self.capture_engine.is_busy:
+            return
+        task, context = self._monitor_current_context()
+        try:
+            update = c.prepare(task, context)
+        except (ValueError, TypeError):
+            update = c.stop("INVALID_MONITOR_SETTINGS")
+        self._monitor_publish(update)
+        if c.awaiting_request:
+            self._monitor_dispatch()
+
+    def pause_seat_monitor(self, *args):
+        c = self._seat_monitor_controller
+        if not c.active:
+            return
+        request_id = c.request_id
+        update = c.pause()
+        self._monitor_cancel_owned(request_id)
+        self._monitor_publish(update)
+
+    def stop_seat_monitor(self, *args):
+        c = self._seat_monitor_controller
+        if not (c.active or c.paused):
+            return
+        request_id = c.request_id
+        update = c.stop()
+        self._monitor_cancel_owned(request_id)
+        self._monitor_publish(update)
+
+    def _seat_monitor_tick(self):
+        c = self._seat_monitor_controller
+        if self._capture_closing or not c.active:
+            self._seat_monitor_timer.stop()
+            return
+        _, context = self._monitor_current_context()
+        prior_request = c.request_id
+        update = c.tick(context, busy=self.capture_engine.is_busy)
+        if prior_request is not None and not c.owns(prior_request):
+            self._monitor_cancel_owned(prior_request)
+        if update is not None:
+            self._monitor_publish(update)
+            if update.event == "POLL_DUE":
+                self._monitor_dispatch()
 
     def invalidate_capture_diagnostics(self, *args):
         if self._capture_closing:
@@ -513,9 +669,20 @@ class MainWindow(QMainWindow):
                 enabled = detection.is_seat_page_candidate
             except Exception:
                 enabled = False
+        c = getattr(self, "_seat_monitor_controller", None)
+        if c is not None and c.active:
+            enabled = False
         self.capture_button.setEnabled(enabled)
+        if c is not None:
+            self._monitor_update_actions()
 
-    def capture_current_page(self):
+    def capture_current_page(self, *args, monitor_request=False):
+        c = getattr(self, "_seat_monitor_controller", None)
+        if monitor_request:
+            if c is None or not c.awaiting_request:
+                return False
+        elif c is not None and c.active:
+            return False
         if self._capture_closing or self.capture_engine.is_busy:
             return False
         try:
@@ -534,6 +701,8 @@ class MainWindow(QMainWindow):
             task_id="MANUAL-DIAGNOSTIC",
             expected_source=detection.source
         )
+        if monitor_request and not c.attach(request.request_id):
+            return False
         self._capture_request_id = request.request_id
         self.capture_button.setEnabled(False)
         self.capture_status.setText("擷取狀態：擷取中")
@@ -553,19 +722,33 @@ class MainWindow(QMainWindow):
             f"擷取狀態：{result.status.value}"
         )
         self.write_log(f"Capture status: {result.status.value}")
+        monitor_observation = None
         if result.is_success:
             snapshot = result.snapshot
             self.write_log(f"Capture source: {snapshot.source.value}")
             self.write_log(f"Capture HTML length: {snapshot.html_length}")
             self.write_log("Session verification pending")
             self.capture_status.setText("擷取狀態：成功（場次未驗證）")
-            self.run_capture_diagnostics(result)
+            monitor_observation = self.run_capture_diagnostics(result)
 
         else:
             self.diagnostic_status.setText(
                 "診斷結果：擷取未成功"
             )
 
+        c = getattr(self, "_seat_monitor_controller", None)
+        if c is not None and c.owns(result.request_id):
+            _, context = self._monitor_current_context()
+            failure = None
+            if not result.is_success:
+                failure = "POLL_TIMEOUT" if result.status.value == "TIMEOUT" else "PAGE_CHANGED"
+            try:
+                update = c.finish(
+                    result.request_id, monitor_observation, context, failure=failure
+                )
+            except Exception:
+                update = c.stop("MONITOR_RESULT_ERROR")
+            self._monitor_publish(update)
         # Do not retain or persist raw HTML in the GUI.
         self.update_capture_action()
 
@@ -643,6 +826,7 @@ class MainWindow(QMainWindow):
             observation_status = "NOT_REQUESTED"
             task_session_status = "NOT_REQUESTED"
             comparison_status = "NOT_REQUESTED"
+            comparison_requested = False
             session_verified = False
             tracker = getattr(self, "_session_selection_tracker", None)
             binding_status = tracker.status if tracker is not None else "NO_BINDING"
@@ -682,6 +866,7 @@ class MainWindow(QMainWindow):
                                 if getattr(
                                     self, "_session_loaded_navigation_id", None
                                 ) == navigation_id:
+                                    comparison_requested = True
                                     binding_report = tracker.compare(
                                         result, task,
                                         current_navigation_id=navigation_id,
@@ -713,7 +898,9 @@ class MainWindow(QMainWindow):
                             )
                     except Exception:
                         session_verified = False
-                        comparison_status = "ERROR"
+                        comparison_status = (
+                            "ERROR" if comparison_requested else "NOT_REQUESTED"
+                        )
                         task_match_status = "TASK_INSPECTION_ERROR"
                         observation_status = "ERROR"
                         task_session_status = "ERROR"
@@ -1013,6 +1200,14 @@ class MainWindow(QMainWindow):
                 )
             )
 
+            c = getattr(self, "_seat_monitor_controller", None)
+            if c is not None and c.owns(result.request_id) and session_verified:
+                from windows.ui.seat_monitor_controller import seat_observation
+                _, context = self._monitor_current_context()
+                return seat_observation(
+                    context, seat_report, session_verified=True, now=c.clock()
+                )
+
         except Exception:
             self.diagnostic_status.setText(
                 "診斷結果：分析失敗"
@@ -1054,6 +1249,8 @@ class MainWindow(QMainWindow):
                 self.show_browser_window()
             return True
 
+        if getattr(self, "_seat_monitor_controller", None) is not None:
+            self._monitor_abort("BROWSER_MODE_CHANGED")
         tracker = getattr(self, "_session_selection_tracker", None)
         if tracker is not None:
             self._session_loaded_navigation_id = None
@@ -1129,6 +1326,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._capture_closing = True
+        if getattr(self, "_seat_monitor_controller", None) is not None:
+            self._monitor_abort("WINDOW_CLOSING")
         self._capture_request_id = None
         tracker = getattr(self, "_session_selection_tracker", None)
         if tracker is not None:
@@ -1643,6 +1842,8 @@ class MainWindow(QMainWindow):
         self.toolbar_actions["刪除任務"].setEnabled(
             available
         )
+        if getattr(self, "_seat_monitor_controller", None) is not None:
+            self._monitor_update_actions()
 
     def edit_task(self):
 

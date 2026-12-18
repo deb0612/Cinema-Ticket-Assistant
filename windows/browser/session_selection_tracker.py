@@ -20,7 +20,7 @@ from windows.core.session_model import (
 )
 from windows.core.task_model import BookingTask, Cinema
 
-TRACKER_VERSION = "1.0.0"
+TRACKER_VERSION = "1.1.0"
 DEFAULT_BINDING_MAX_AGE = 600.0
 ORIGIN = "https://sales.vscinemas.com.tw"
 ENTRY_PATH = "/VieShowTicketT2/"
@@ -120,6 +120,12 @@ class BindingReport:
     @property
     def is_booking_ready(self):
         return False
+
+
+@dataclass(frozen=True)
+class SelectionMonitorContext:
+    key: str = field(repr=False)
+    remaining_seconds: float
 
 
 class SessionSelectionTracker:
@@ -252,6 +258,29 @@ class SessionSelectionTracker:
             return self.clear("FLOW_LEFT")
         except Exception:
             return self.clear("INVALID_CONTEXT")
+
+    def monitor_context(self, task, current_navigation_id, *, now=None):
+        """Return an opaque binding key and remaining lifetime, not verification."""
+        now = utc_now() if now is None else now
+        try:
+            if (
+                not self._fresh(now)
+                or not isinstance(task, BookingTask)
+                or _fingerprint(task) != self._binding.task_fingerprint
+                or type(current_navigation_id) is not int
+                or self._seat_nav is None
+                or self._seat_nav != current_navigation_id
+            ):
+                return None
+            binding = self._binding
+            key = hashlib.sha256(
+                (binding.task_fingerprint + ":" + str(binding.entry_navigation_id)
+                 + ":" + binding.bound_at.isoformat()).encode("utf-8")
+            ).hexdigest()
+            remaining = self._max_binding_age - elapsed_seconds(binding.bound_at, now)
+            return SelectionMonitorContext(key, remaining)
+        except Exception:
+            return None
 
     def compare(self, capture, task, *, current_navigation_id=None,
                 max_age_seconds=DEFAULT_SNAPSHOT_MAX_AGE, now=None):

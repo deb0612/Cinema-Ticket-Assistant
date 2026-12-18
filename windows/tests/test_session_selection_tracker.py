@@ -56,7 +56,7 @@ class TestSessionSelectionTracker(unittest.TestCase):
         return r
 
     def test_version(self):
-        self.assertEqual(TRACKER_VERSION, "1.0.0")
+        self.assertEqual(TRACKER_VERSION, "1.1.0")
         self.assertEqual(DEFAULT_BINDING_MAX_AGE, 600.0)
 
     def test_entry_parse(self):
