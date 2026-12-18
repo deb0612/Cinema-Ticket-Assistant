@@ -57,6 +57,9 @@ class MainWindow(QMainWindow):
         self.create_main_layout()
         self.create_status_bar()
         self.capture_engine = LiveCaptureEngine(self.browser, self)
+        from windows.browser.session_selection_tracker import SessionSelectionTracker
+        self._session_selection_tracker = SessionSelectionTracker()
+        self._session_loaded_navigation_id = None
         self._capture_closing = False
         self._capture_request_id = None
         self.capture_engine.capture_finished.connect(
@@ -77,6 +80,9 @@ class MainWindow(QMainWindow):
 
         self.task_list.currentItemChanged.connect(
             self.update_task_details
+        )
+        self.task_list.currentItemChanged.connect(
+            self._on_session_task_changed
         )
 
         self.task_list.itemDoubleClicked.connect(
@@ -405,6 +411,83 @@ class MainWindow(QMainWindow):
             self.invalidate_capture_diagnostics
         )
 
+        # Connect after LiveCaptureEngine, so its navigation ID is current.
+        self.browser.loadStarted.connect(self._on_session_load_started)
+        self.browser.urlChanged.connect(self._on_session_url_changed)
+        self.browser.loadFinished.connect(self._on_session_load_finished)
+        self.browser.destroyed.connect(self._on_session_browser_destroyed)
+
+    def _on_session_load_started(self):
+        self._session_loaded_navigation_id = None
+
+    def _on_session_url_changed(self, url):
+        self._session_loaded_navigation_id = None
+        tracker = self._session_selection_tracker
+        if self._capture_closing:
+            tracker.clear("WINDOW_CLOSING")
+            return
+        try:
+            from windows.browser.session_selection_tracker import parse_entry_identifiers
+
+            page_url = url.toString()
+            navigation_id = self.capture_engine.navigation_id
+            had_binding = tracker.has_binding
+            if had_binding:
+                # Never silently replace an active binding with new IDs.
+                status = tracker.note_page(page_url, navigation_id)
+            elif parse_entry_identifiers(page_url) is not None:
+                task_id = self.selected_task_id()
+                task = (
+                    self.database.get_task(task_id)
+                    if self.database is not None and task_id is not None
+                    else None
+                )
+                status = tracker.record_entry(task, page_url, navigation_id)
+            else:
+                return
+            self.write_log("Session entry event: " + status)
+        except Exception:
+            tracker.clear("INVALID_EVENT_CONTEXT")
+            self.write_log("Session entry event: INVALID_EVENT_CONTEXT")
+
+    def _on_session_load_finished(self, success):
+        self._session_loaded_navigation_id = None
+        tracker = self._session_selection_tracker
+        if self._capture_closing:
+            tracker.clear("WINDOW_CLOSING")
+            return
+        if not tracker.has_binding:
+            return
+        try:
+            engine = self.capture_engine
+            # Only a successful load on the actual browser can confirm a page.
+            if success is not True or not engine.is_page_loaded:
+                status = tracker.clear("LOAD_FAILED")
+            else:
+                status = tracker.note_page(
+                    self.browser.url().toString(), engine.navigation_id,
+                    success=True,
+                )
+                if status == "SEAT_PAGE_BOUND":
+                    self._session_loaded_navigation_id = engine.navigation_id
+            self.write_log("Session load event: " + status)
+        except Exception:
+            tracker.clear("INVALID_EVENT_CONTEXT")
+            self.write_log("Session load event: INVALID_EVENT_CONTEXT")
+
+    def _on_session_task_changed(self, *args):
+        self._session_loaded_navigation_id = None
+        tracker = self._session_selection_tracker
+        if tracker.has_binding:
+            tracker.clear("TASK_CHANGED")
+            if not self._capture_closing:
+                self.invalidate_capture_diagnostics()
+                self.write_log("Session binding cleared: TASK_CHANGED")
+
+    def _on_session_browser_destroyed(self, *args):
+        self._session_loaded_navigation_id = None
+        self._session_selection_tracker.clear("BROWSER_DESTROYED")
+
     def invalidate_capture_diagnostics(self, *args):
         if self._capture_closing:
             return
@@ -553,11 +636,16 @@ class MainWindow(QMainWindow):
                     )
                 )
 
-            # Snapshot-only task diagnostics. Never auto-populate expected ID.
+            # Snapshot-only task diagnostics. Expected IDs originate only
+            # from independently observed browser entry events.
             session_text = "場次候選欄位：未啟用"
             task_match_status = "NOT_ENABLED"
             observation_status = "NOT_REQUESTED"
             task_session_status = "NOT_REQUESTED"
+            comparison_status = "NOT_REQUESTED"
+            session_verified = False
+            tracker = getattr(self, "_session_selection_tracker", None)
+            binding_status = tracker.status if tracker is not None else "NO_BINDING"
 
             if session_candidate_report is not None:
                 session_text = (
@@ -589,12 +677,28 @@ class MainWindow(QMainWindow):
                                 inspect_task_session,
                             )
 
-                            task_report = inspect_task_session(
-                                result,
-                                task,
-                                current_navigation_id=navigation_id,
-                                expected=None,
-                            )
+                            binding_report = None
+                            if tracker is not None and tracker.has_binding:
+                                if getattr(
+                                    self, "_session_loaded_navigation_id", None
+                                ) == navigation_id:
+                                    binding_report = tracker.compare(
+                                        result, task,
+                                        current_navigation_id=navigation_id,
+                                    )
+                                    binding_status = binding_report.status
+                                else:
+                                    binding_status = "SEAT_LOAD_NOT_CONFIRMED"
+                            if binding_report is not None and binding_report.task_report is not None:
+                                task_report = binding_report.task_report
+                            else:
+                                task_report = inspect_task_session(
+                                    result, task,
+                                    current_navigation_id=navigation_id,
+                                    expected=None,
+                                )
+                            if task_report.comparison is not None:
+                                comparison_status = task_report.comparison.status.value
                             task_session_status = task_report.status
                             observation_status = task_report.observation.status
                             task_match_status = (
@@ -602,7 +706,14 @@ class MainWindow(QMainWindow):
                                 if task_report.task_match is not None
                                 else "UNAVAILABLE"
                             )
+                            session_verified = bool(
+                                binding_report is not None
+                                and binding_report.comparison_passed
+                                and task_report.comparison_passed
+                            )
                     except Exception:
+                        session_verified = False
+                        comparison_status = "ERROR"
                         task_match_status = "TASK_INSPECTION_ERROR"
                         observation_status = "ERROR"
                         task_session_status = "ERROR"
@@ -863,8 +974,28 @@ class MainWindow(QMainWindow):
             self.write_log("Task observation status: " + observation_status)
             self.write_log("Task match status: " + task_match_status)
             self.write_log("Task session status: " + task_session_status)
-            self.write_log("Session comparison status: NOT_REQUESTED")
-            self.write_log("Session verified: False")
+            if session_verified and (
+                not tracker.has_binding
+                or getattr(self, "_session_loaded_navigation_id", None) != navigation_id
+                or self.selected_task_id() != task_id
+                or not engine.is_page_loaded
+                or engine.navigation_id != navigation_id
+                or not snapshot.is_fresh()
+            ):
+                session_verified = False
+                comparison_status = "DISCARDED"
+                binding_status = "CONTEXT_CHANGED"
+            self.write_log("Session binding status: " + binding_status)
+            self.write_log("Session comparison status: " + comparison_status)
+            if session_verified:
+                self.write_log("Session verified: True")
+                if hasattr(self, "capture_status"):
+                    self.capture_status.setText("擷取狀態：成功（擷取當下場次已驗證）")
+                task_text = task_text.replace(
+                    "條件符合（未驗證）", "條件符合（已獨立比對）"
+                )
+            else:
+                self.write_log("Session verified: False")
             self.write_log("Booking ready: False")
 
             self.diagnostic_status.setText(
@@ -874,7 +1005,12 @@ class MainWindow(QMainWindow):
                 + metadata_text
                 + " | " + session_text
                 + chr(10) + task_text
-                + " | 場次未驗證 | 不可自動購票"
+                + " | " + binding_status
+                + (
+                    " | 場次已驗證（擷取當下） | 不可自動購票"
+                    if session_verified
+                    else " | 場次未驗證 | 不可自動購票"
+                )
             )
 
         except Exception:
@@ -917,6 +1053,14 @@ class MainWindow(QMainWindow):
             if mode == "DETACHED":
                 self.show_browser_window()
             return True
+
+        tracker = getattr(self, "_session_selection_tracker", None)
+        if tracker is not None:
+            self._session_loaded_navigation_id = None
+            if tracker.has_binding:
+                tracker.clear("BROWSER_MODE_CHANGED")
+                self.invalidate_capture_diagnostics()
+                self.write_log("Session binding cleared: BROWSER_MODE_CHANGED")
 
         browser = self.browser
         browser.hide()
@@ -986,11 +1130,17 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self._capture_closing = True
         self._capture_request_id = None
+        tracker = getattr(self, "_session_selection_tracker", None)
+        if tracker is not None:
+            tracker.clear("WINDOW_CLOSING")
+            self._session_loaded_navigation_id = None
         self.capture_button.setEnabled(False)
         self.capture_engine.cancel()
         super().closeEvent(event)
         if not event.isAccepted():
             self._capture_closing = False
+            if tracker is not None:
+                self.invalidate_capture_diagnostics()
             self.update_capture_action()
         elif self._browser_mode == "DETACHED":
             self.browser.close()
