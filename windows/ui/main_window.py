@@ -120,6 +120,8 @@ class MainWindow(QMainWindow):
             ("開始監測", False),
             ("暫停監測", False),
             ("停止監測", False),
+            ("從場次新增任務", True),
+            ("公開座位監測", True),
             ("設定", False),
         ]
 
@@ -145,6 +147,8 @@ class MainWindow(QMainWindow):
         self.toolbar_actions["開始監測"].triggered.connect(self.start_seat_monitor)
         self.toolbar_actions["暫停監測"].triggered.connect(self.pause_seat_monitor)
         self.toolbar_actions["停止監測"].triggered.connect(self.stop_seat_monitor)
+        self.toolbar_actions["公開座位監測"].triggered.connect(self.open_public_preview_monitor)
+        self.toolbar_actions["從場次新增任務"].triggered.connect(self.open_public_preview_import)
 
     # ========================================
     # Main layout
@@ -508,6 +512,218 @@ class MainWindow(QMainWindow):
         self._session_loaded_navigation_id = None
         self._session_selection_tracker.clear("BROWSER_DESTROYED")
 
+    def _public_monitor_open(self):
+        return getattr(self, "_public_preview_window", None) is not None
+
+    def _public_preview_closed(self, *args):
+        self._public_preview_window = None
+        if not self._capture_closing:
+            self._monitor_update_actions()
+
+    def open_public_preview_import(self, *args):
+        if self._capture_closing:
+            return
+        if self._public_monitor_open():
+            self._public_preview_window.showNormal()
+            self._public_preview_window.raise_()
+            self._public_preview_window.activateWindow()
+            return
+        controller = self._seat_monitor_controller
+        if (self.database is None or controller.active or controller.paused
+                or self.capture_engine.is_busy):
+            self.write_log("Public preview import: database required; stop existing monitor first")
+            return
+
+        from windows.browser.vieshow_public_seat_preview import TAIPEI
+        from windows.core.public_preview_monitor import (
+            draft_from_preview, imported_task_policy, task_fingerprint,
+        )
+        from windows.storage.public_preview_binding import (
+            SavedPreviewBinding, PreviewBindingStore,
+        )
+        from dataclasses import replace
+        from windows.ui.public_preview_monitor import PublicPreviewLauncher
+        binding = {}
+
+        def context_ok():
+            if (self._capture_closing or self.database is None
+                    or controller.active or controller.paused):
+                return False
+            if not binding:
+                return True
+            current = self.database.get_task(binding["id"])
+            return (self.selected_task_id() == binding["id"] and current is not None
+                    and task_fingerprint(current) == binding["fingerprint"])
+
+        def import_task(snapshot, parent, still_valid):
+            if not still_valid():
+                return None
+            try:
+                seed = draft_from_preview(snapshot, now=datetime.now(TAIPEI))
+            except ValueError:
+                QMessageBox.warning(parent, "場次已大久未更新",
+                                    "請關閉預覽並重新開啟該場次。")
+                return None
+            draft_id = seed.task_id
+            dialog = TaskDialog(task=seed, parent=parent)
+            dialog.setWindowTitle("確認官網場次與設定票券")
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                self.write_log("Public preview import: CANCELLED")
+                return None
+            try:
+                if not still_valid():
+                    raise ValueError("Context changed")
+                task = dialog.get_task()
+                policy = imported_task_policy(
+                    task, snapshot, draft_id=draft_id, now=datetime.now(TAIPEI)
+                )
+                if self.database.get_task(draft_id) is not None:
+                    raise ValueError("Task ID already exists")
+                self.database.save_task(task)
+            except Exception:
+                self.write_log("Public preview import: REJECTED")
+                QMessageBox.warning(parent, "任務未建立",
+                                    "請保留官網自動填入的場次四個欄位，並確認資料仍在有效期內。")
+                return None
+
+            self.write_log("Public preview import: TASK_SAVED")
+            try:
+                refreshed = self.refresh_task_list()
+                if refreshed:
+                    self.select_task_by_id(draft_id)
+                current = self.database.get_task(draft_id)
+                if not refreshed or self.selected_task_id() != draft_id or current is None:
+                    raise ValueError("Saved task cannot be bound")
+                policy = imported_task_policy(
+                    current, snapshot, draft_id=draft_id, now=datetime.now(TAIPEI)
+                )
+                binding.update(id=draft_id, fingerprint=task_fingerprint(current))
+                # The current preview was independently validated by the
+                # import callback. Preserve the exact hall and session.
+                policy = replace(policy, expected_identity=snapshot.identity)
+                try:
+                    saved = SavedPreviewBinding.from_snapshot(
+                        current, snapshot, now=datetime.now(TAIPEI),
+                        source_url=getattr(parent, "source_url", ""))
+                    policy = saved.policy_for(current, now=datetime.now(TAIPEI))
+                    PreviewBindingStore(self.database.db_path).save(saved)
+                    self.write_log("Public preview binding: SAVED")
+                except Exception:
+                    # Do not undo a successfully saved task if sidecar I/O fails.
+                    self.write_log("Public preview binding: SAVE_FAILED; reopen via catalog")
+                return policy
+            except Exception:
+                self.write_log("Public preview import: TASK_SAVED_REOPEN_REQUIRED")
+                binding.update(id=draft_id, fingerprint="")
+                QMessageBox.information(parent, "任務已儲存",
+                                        "請重新選取新任務開啟公開座位監測。")
+                return None
+
+        try:
+            window = PublicPreviewLauncher(
+                None, context_ok, self.write_log, self, import_task=import_task
+            )
+            self._public_preview_window = window
+            window.destroyed.connect(self._public_preview_closed)
+            window.show()
+            self._monitor_update_actions()
+            self.write_log("Public preview import launcher: OPEN")
+        except Exception:
+            window = getattr(self, "_public_preview_window", None)
+            if window is not None:
+                window.close()
+            self.write_log("Public preview import launcher: FAILED")
+
+    def open_public_preview_monitor(self, *args):
+        if self._capture_closing:
+            return
+        if self._public_monitor_open():
+            self._public_preview_window.showNormal()
+            self._public_preview_window.raise_()
+            self._public_preview_window.activateWindow()
+            self._public_preview_window.show_current_preview()
+            return
+        controller = self._seat_monitor_controller
+        if controller.active or controller.paused or self.capture_engine.is_busy:
+            self.write_log("Public preview: stop existing monitor first")
+            return
+        try:
+            from windows.core.public_preview_monitor import PreviewPolicy, task_fingerprint
+            from windows.browser.vieshow_public_seat_preview import TAIPEI
+            from windows.storage.public_preview_binding import (
+                SavedPreviewBinding, PreviewBindingStore,
+            )
+            from windows.ui.public_preview_monitor import PublicPreviewLauncher
+            task_id = self.selected_task_id()
+            task = self.database.get_task(task_id) if task_id is not None else None
+            if task is None:
+                raise ValueError("Missing task")
+            policy = PreviewPolicy.from_task(task)
+            fingerprint = task_fingerprint(task)
+        except Exception:
+            self.write_log("Public preview: select a complete VieShow task; interval 60-600 seconds")
+            return
+
+        store = None
+        try:
+            store = PreviewBindingStore(self.database.db_path)
+            saved = store.load(task, now=datetime.now(TAIPEI))
+            if saved is not None:
+                policy = saved.policy_for(task, now=datetime.now(TAIPEI))
+                self.write_log("Public preview binding: FOUND")
+                self.write_log("Public preview film source: " +
+                               ("FOUND" if policy.source_url else "LEGACY_SOURCE_REQUIRED"))
+            else:
+                self.write_log("Public preview binding: UNBOUND; select once and start")
+        except Exception:
+            self.write_log("Public preview binding: READ_FAILED; use catalog")
+
+        def context_ok():
+            if (self._capture_closing or self.database is None
+                    or self.selected_task_id() != task_id
+                    or controller.active or controller.paused):
+                return False
+            current = self.database.get_task(task_id)
+            return current is not None and task_fingerprint(current) == fingerprint
+
+        def remember_task(snapshot, source_url=""):
+            if store is None or not context_ok():
+                return None
+            # Legacy source migration must preserve the exact existing hall
+            # and session, not merely the same movie/date/time.
+            if policy.expected_identity is not None and snapshot.identity != policy.expected_identity:
+                return None
+            try:
+                current = self.database.get_task(task_id)
+                saved = SavedPreviewBinding.from_snapshot(
+                    current, snapshot, now=datetime.now(TAIPEI),
+                    source_url=source_url)
+                bound_policy = saved.policy_for(current, now=datetime.now(TAIPEI))
+                store.save(saved)
+                self.write_log("Public preview binding: SAVED")
+                return bound_policy
+            except ValueError:
+                self.write_log("Public preview binding: NOT_PRIMARY_OR_STALE")
+            except Exception:
+                self.write_log("Public preview binding: SAVE_FAILED")
+            return None
+
+        try:
+            window = PublicPreviewLauncher(
+                policy, context_ok, self.write_log, self,
+                remember_task=remember_task if not policy.source_url else None
+            )
+            self._public_preview_window = window
+            window.destroyed.connect(self._public_preview_closed)
+            window.show()
+            self._monitor_update_actions()
+            self.write_log("Public preview launcher: OPEN")
+        except Exception:
+            window = getattr(self, "_public_preview_window", None)
+            if window is not None:
+                window.close()
+            self.write_log("Public preview launcher: FAILED")
+
     def _monitor_current_context(self):
         try:
             engine = self.capture_engine
@@ -530,6 +746,7 @@ class MainWindow(QMainWindow):
             tracker = self._session_selection_tracker
             ready = (
                 not self._capture_closing and not c.active
+                and getattr(self, "_public_preview_window", None) is None
                 and not engine.is_busy and engine.is_page_loaded
                 and tracker.has_binding
                 and self._session_loaded_navigation_id == engine.navigation_id
@@ -600,7 +817,8 @@ class MainWindow(QMainWindow):
 
     def start_seat_monitor(self, *args):
         c = self._seat_monitor_controller
-        if self._capture_closing or c.active or self.capture_engine.is_busy:
+        if (self._capture_closing or c.active or self.capture_engine.is_busy
+                or getattr(self, "_public_preview_window", None) is not None):
             return
         task, context = self._monitor_current_context()
         try:
@@ -1326,6 +1544,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._capture_closing = True
+        public_window = getattr(self, "_public_preview_window", None)
+        if public_window is not None:
+            public_window.close()
         if getattr(self, "_seat_monitor_controller", None) is not None:
             self._monitor_abort("WINDOW_CLOSING")
         self._capture_request_id = None
