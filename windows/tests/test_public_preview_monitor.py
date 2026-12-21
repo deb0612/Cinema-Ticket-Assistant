@@ -55,7 +55,7 @@ class TestPublicPreviewMonitor(unittest.TestCase):
         self.assertEqual(self.tick(60), "REFRESH_DUE")
 
     def test_version(self):
-        self.assertEqual(PUBLIC_MONITOR_VERSION, "1.3.1")
+        self.assertEqual(PUBLIC_MONITOR_VERSION, "1.4.0")
 
     def test_saved_film_url_canonical_public_detail_only(self):
         self.assertEqual(saved_film_detail_url(FILM+"&p=2&utm_source=test#showtime"), FILM)

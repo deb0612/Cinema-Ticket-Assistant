@@ -1,11 +1,13 @@
 """Independent read-only public preview browser and bounded timer."""
+from dataclasses import replace
 from datetime import datetime
+import re
 from time import monotonic
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QLabel, QInputDialog, QPushButton,
-    QVBoxLayout,
+    QVBoxLayout, QComboBox, QLineEdit,
 )
 from PySide6.QtWebEngineCore import (
     QWebEnginePage, QWebEngineProfile, QWebEngineUrlRequestInterceptor,
@@ -15,10 +17,38 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 
 from windows.browser.vieshow_public_seat_preview import TAIPEI, parse_preview
 from windows.core.public_preview_monitor import (
-    PreviewMonitor, RequestGate, draft_from_preview,
+    PreviewMonitor, PreviewPolicy, RequestGate, draft_from_preview,
     PUBLIC_CATALOG_URL, PUBLIC_COMING_URL, catalog_page_allowed, catalog_popup_kind,
     saved_film_detail_url,
 )
+
+
+from windows.browser.vieshow_public_seat_layout import analyze_seat_layout
+from windows.core.seat_preference_analyzer import (
+    SeatPreference, ANY, EARLY_ROWS, MIDDLE_ROWS, LATE_ROWS,
+    LEFT_COLUMNS, CENTER_COLUMNS, RIGHT_COLUMNS, PREFER, STRICT,
+)
+from windows.core.seat_alert_tracker import SeatAlertPolicy, SeatAlertTracker
+
+
+def task_seat_preference(label):
+    # Only recognized task preferences are mapped. No silent widening.
+    if label in ("有位就買", "不限座位"):
+        return SeatPreference()
+    if label == "前排優先":
+        return SeatPreference(row_zone=EARLY_ROWS)
+    if label == "中間區域優先":
+        return SeatPreference(row_zone=MIDDLE_ROWS, column_zone=CENTER_COLUMNS)
+    if label == "後排優先":
+        return SeatPreference(row_zone=LATE_ROWS)
+    raise ValueError("Unrecognized task seat preference")
+
+
+def _combo(entries):
+    widget = QComboBox()
+    for label, value in entries:
+        widget.addItem(label, value)
+    return widget
 
 
 class _Interceptor(QWebEngineUrlRequestInterceptor):
@@ -82,7 +112,9 @@ class PreviewWindow(QDialog):
         self._generation = 0
         self._loading = False
         self._closed = False
-        self._last_baseline_alert = False
+        self._seat_layout = None
+        self._alert_tracker = None
+        self._alert_unavailable = "候選提醒未啟用。"
         self._reported_measurement_count = 0
         layout = QVBoxLayout(self)
         self.status = QLabel("等待由官網場次清單開啟的公開座位預覽")
@@ -90,7 +122,28 @@ class PreviewWindow(QDialog):
         layout.addWidget(self.status)
         self.details = QLabel("座位候選未確認；不選位、不保留、不購票。")
         self.details.setWordWrap(True)
+        self.details.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.details)
+        options = QHBoxLayout()
+        self._preference_mode = _combo((("依任務設定", "TASK"), ("自訂條件", "CUSTOM")))
+        self._row_zone = _combo((("不限前後", ANY), ("表格前段", EARLY_ROWS),
+                                 ("表格中段", MIDDLE_ROWS), ("表格後段", LATE_ROWS)))
+        self._column_zone = _combo((("不限左右", ANY), ("表格左段", LEFT_COLUMNS),
+                                    ("表格中央", CENTER_COLUMNS), ("表格右段", RIGHT_COLUMNS)))
+        self._zone_mode = _combo((("區域優先", PREFER), ("僅限區域", STRICT)))
+        self._exact_rows = QLineEdit()
+        self._exact_rows.setPlaceholderText("指定排（如 F,G）")
+        self._exact_rows.setMaximumWidth(180)
+        for widget in (self._preference_mode, self._row_zone, self._column_zone,
+                       self._zone_mode, self._exact_rows):
+            options.addWidget(widget)
+        options.addStretch()
+        layout.addLayout(options)
+        self._candidate_status = QLabel("開始監測後，顯示符合條件的非售出候選。")
+        self._candidate_status.setTextFormat(Qt.TextFormat.PlainText)
+        self._candidate_status.setWordWrap(True)
+        layout.addWidget(self._candidate_status)
+        self._preference_mode.currentIndexChanged.connect(self._preference_changed)
         row = QHBoxLayout()
         self.import_button = _button("建立此場次任務", self.import_screening, row)
         self.import_button.setVisible(import_task is not None)
@@ -113,6 +166,10 @@ class PreviewWindow(QDialog):
     def _event(self, event):
         if event is None:
             return
+        if self.monitor.state == "STOPPED":
+            self._seat_layout = None
+            self._alert_tracker = None
+            self._candidate_status.setText("監測已停止；先前候選不代表目前狀態。")
         self._log("Public preview event: " + event)
         self._log("Public preview state: " + self.monitor.state)
         policy = self.monitor.policy
@@ -137,6 +194,24 @@ class PreviewWindow(QDialog):
         self.pause_button.setEnabled(self.monitor.running and not self.monitor.in_flight and not self._loading)
         self.resume_button.setEnabled(ready and self.monitor.state == "PAUSED")
         self.stop_button.setEnabled(self.monitor.state in ("RUNNING", "PAUSED"))
+        self._preference_changed()
+
+    def _preference_changed(self, *_):
+        idle = (not self._closed and not self._loading and not self._importing
+                and self.monitor.state == "IDLE")
+        self._preference_mode.setEnabled(idle)
+        custom = idle and self._preference_mode.currentData() == "CUSTOM"
+        for widget in (self._row_zone, self._column_zone, self._zone_mode, self._exact_rows):
+            widget.setEnabled(custom)
+
+    def _selected_preference(self, policy):
+        if self._preference_mode.currentData() == "TASK":
+            return task_seat_preference(policy.seat_preference)
+        if self._preference_mode.currentData() != "CUSTOM":
+            raise ValueError("Invalid preference mode")
+        rows = tuple(x for x in re.split(r"[,，\s]+", self._exact_rows.text().strip().upper()) if x)
+        return SeatPreference(rows, self._row_zone.currentData(),
+                              self._column_zone.currentData(), self._zone_mode.currentData())
 
     def _fail(self, reason):
         self._generation += 1
@@ -153,6 +228,8 @@ class PreviewWindow(QDialog):
             return
         self._generation += 1
         self._loading = True
+        self._seat_layout = None
+        self._candidate_status.setText("正在更新候選座位……")
         self._buttons()
 
     def _finished(self, ok):
@@ -203,10 +280,15 @@ class PreviewWindow(QDialog):
             self._fail("UNEXPECTED_CAPTURE")
             return
         self.snapshot = snap
+        self._capture_layout(html, url, snap)
         self._event(event)
         self._publish(snap)
-        if event == "CANDIDATE_INCREASE":
+        # Evaluate every accepted refresh, even if the candidate count did
+        # not change. The layout may show different matching seat IDs.
+        if self.monitor.running:
             self._notify(snap)
+        elif self._seat_layout is not None:
+            self._candidate_status.setText("座位排列已解析；開始監測後依設定顯示候選。")
 
     def _publish(self, snap):
         i = snap.identity
@@ -223,17 +305,111 @@ class PreviewWindow(QDialog):
         self._log("Public preview availability confirmed: False")
         self._log("Public preview booking ready: False")
 
-    def _notify(self, snap):
+    def _capture_layout(self, html, url, snap):
+        self._seat_layout = None
+        try:
+            layout = analyze_seat_layout(html, url)
+            if layout.snapshot != snap:
+                raise ValueError("Snapshot mismatch")
+            self._seat_layout = layout
+        except Exception:
+            self._candidate_status.setText("座位排列無法驗證；不發送候選提醒。")
+            self._log("Seat alert layout: UNVERIFIED")
+
+    def _start_candidate_alerts(self, remembered):
+        self._alert_tracker = None
+        self._alert_unavailable = "候選提醒未啟用。"
         p = self.monitor.policy
-        if snap.non_sold_candidates < p.ticket_count:
+        # A previously saved exact identity is preferred. Legacy tasks may
+        # use only the policy returned by the existing explicit-save path.
+        if p.expected_identity is None:
+            if (not isinstance(remembered, PreviewPolicy)
+                    or remembered.expected_identity is None
+                    or replace(remembered, expected_identity=None, source_url=p.source_url) != p):
+                self._alert_unavailable = "尚未建立獨立場次綁定；候選提醒未啟用。"
+                self._candidate_status.setText(self._alert_unavailable)
+                self._log("Seat alert: INDEPENDENT_BINDING_REQUIRED")
+                return
+            p = remembered
+        try:
+            if not p.matches(self.snapshot):
+                raise ValueError("Screening changed")
+            preference = self._selected_preference(p)
+            self._alert_tracker = SeatAlertTracker(SeatAlertPolicy(
+                p.expected_identity, p.ticket_count, p.adjacent, preference,
+                p.sound, p.notification,
+            ))
+        except Exception:
+            self._alert_unavailable = "場次或座位偏好無法驗證；候選提醒未啟用。"
+            self._candidate_status.setText(self._alert_unavailable)
+            self._log("Seat alert: POLICY_REJECTED")
+
+    def _notify(self, snap):
+        tracker = self._alert_tracker
+        if tracker is None:
+            self._candidate_status.setText(self._alert_unavailable)
+            return
+        if (self._closed or self._loading or not self.monitor.running
+                or self.monitor.in_flight or self.monitor.last is not snap
+                or self.snapshot is not snap or self.monitor.deadline is None
+                or monotonic() >= self.monitor.deadline):
+            return
+        if not self._context() or not self.gate.confirms(self.view.url().toString()):
+            self._fail("CONTEXT_CHANGED")
+            return
+        layout = self._seat_layout
+        if layout is None or layout.snapshot != snap:
+            self._candidate_status.setText("座位排列未確認；本次不發送提醒。")
+            return
+        try:
+            decision = tracker.evaluate(
+                layout, now=datetime.now(TAIPEI), context_ok=self._context(),
+                get_confirmed=self.gate.confirms(self.view.url().toString()),
+            )
+        except Exception:
+            self._alert_tracker = None
+            self._alert_unavailable = "候選分析失敗；候選提醒已停用。"
+            self._candidate_status.setText(self._alert_unavailable)
+            self._log("Seat alert: ANALYSIS_ERROR")
+            return
+        self._log("Seat alert event: " + decision.event)
+        if decision.eligible_candidate_count is None:
+            self._candidate_status.setText("本次候選分析未確認：" + decision.event)
+            return
+        tier = {"PREFERRED": "符合優先條件", "FALLBACK": "符合備選條件",
+                "NONE": "未達票數或偏好條件"}.get(decision.match_tier, "未確認")
+        groups = (" | 表格連續候選組：" + str(decision.group_window_count)
+                  if decision.group_window_count is not None else "")
+        codes = ", ".join(decision.example_seat_ids) or "無"
+        self._candidate_status.setText(
+            f"{tier} | 需求 {tracker.policy.ticket_count} 張 | "
+            f"條件內候選 {decision.eligible_candidate_count} | "
+            f"優先候選 {decision.preferred_candidate_count}{groups}\n"
+            f"候選座號：{codes}（未確認可購買；物理連號未驗證）"
+        )
+        self._log(f"Seat alert tier: {decision.match_tier} | "
+                  f"candidate examples: {codes} | availability confirmed: False")
+        if not decision.alert_due:
+            return
+        # Recheck immediately before requesting local notification channels;
+        # there is never any click, reservation, purchase, or network action.
+        if (not self._context() or not self.gate.confirms(self.view.url().toString())
+                or not self.monitor.running or monotonic() >= self.monitor.deadline):
+            self._fail("CONTEXT_CHANGED")
             return
         self._log("Public preview alert: NON_SOLD_CANDIDATE_UNCONFIRMED")
-        if p.adjacent:
-            self._log("Public preview adjacency: NOT_VERIFIED")
-        if p.sound:
-            QApplication.beep()
-        if p.notification:
-            QApplication.alert(self, 5000)
+        if decision.sound_requested:
+            try:
+                QApplication.beep()
+                self._log("Seat alert sound: REQUESTED")
+            except Exception:
+                self._log("Seat alert sound: FAILED")
+        if decision.notification_requested:
+            try:
+                QApplication.alert(self, 5000)
+                self._log("Seat alert window: REQUESTED")
+            except Exception:
+                self._log("Seat alert window: FAILED")
 
     def import_screening(self):
         if not self.import_button.isEnabled():
@@ -280,12 +456,14 @@ class PreviewWindow(QDialog):
         if event == "BASELINE":
             # Explicit Start on the chosen public preview remembers a legacy
             # task's exact primary screening. No extra network request.
+            remembered = None
             if self._remember_task is not None:
                 try:
-                    self._remember_task(self.snapshot, self.source_url)
+                    remembered = self._remember_task(self.snapshot, self.source_url)
                 except Exception:
                     self._log("Public preview binding: SAVE_FAILED")
             self._publish(self.snapshot)
+            self._start_candidate_alerts(remembered)
             self._notify(self.snapshot)
 
     def pause(self):
@@ -339,6 +517,8 @@ class PreviewWindow(QDialog):
         self.timer.stop()
         self._generation += 1
         self.snapshot = None
+        self._seat_layout = None
+        self._alert_tracker = None
         self.monitor.stop("WINDOW_CLOSED")
         self.view.stop()
         self._log("Public preview event: WINDOW_CLOSED")
@@ -458,6 +638,7 @@ class PublicPreviewLauncher(QDialog):
             self._update_saved_details()
             if policy.source_url:
                 self.remember_task = None
+        return policy
 
     def _check_context(self):
         try:

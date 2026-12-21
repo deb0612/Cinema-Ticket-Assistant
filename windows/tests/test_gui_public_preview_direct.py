@@ -92,8 +92,9 @@ class TestDirectPreviewGUI(TestCase):
     def test_manual_matching_start_remembers_once(self):
         f = self.launcher(self.policy)
         remember = f.remember_task
-        PublicPreviewLauncher._remember_screening(f, self.snap, FILM)
-        PublicPreviewLauncher._remember_screening(f, self.snap, FILM)
+        result = PublicPreviewLauncher._remember_screening(f, self.snap, FILM)
+        self.assertEqual(result, self.bound)
+        self.assertIsNone(PublicPreviewLauncher._remember_screening(f, self.snap, FILM))
         remember.assert_called_once_with(self.snap, FILM)
         self.assertEqual(f.policy.expected_identity, self.snap.identity)
         f.direct_button.setVisible.assert_called_once_with(True)
@@ -112,7 +113,7 @@ class TestDirectPreviewGUI(TestCase):
         f = SimpleNamespace(start_button=Mock(), monitor=Mock(), snapshot=self.snap,
                             _context=Mock(return_value=True), gate=Mock(), view=Mock(),
                             _event=Mock(), _remember_task=Mock(), _publish=Mock(),
-                            _notify=Mock(), _log=Mock(), source_url=FILM)
+                            _notify=Mock(), _start_candidate_alerts=Mock(), _log=Mock(), source_url=FILM)
         f.start_button.isEnabled.return_value = True
         f.gate.confirms.return_value = True
         f.monitor.start.return_value = "BASELINE"

@@ -11,7 +11,7 @@ from windows.browser.vieshow_public_seat_preview import (
     PreviewIdentity, PreviewSnapshot, is_new_fresh_snapshot, preview_url_identity,
 )
 
-PUBLIC_MONITOR_VERSION = "1.3.1"
+PUBLIC_MONITOR_VERSION = "1.4.0"
 PUBLIC_CATALOG_URL = "https://www.vscinemas.com.tw/vsweb/film/index.aspx"
 PUBLIC_COMING_URL = "https://www.vscinemas.com.tw/vsweb/film/coming.aspx"
 MIN_INTERVAL_SECONDS = 60
@@ -124,6 +124,7 @@ class PreviewPolicy:
     notification: bool
     expected_identity: PreviewIdentity | None = None
     source_url: str = ""
+    seat_preference: str = "有位就買"
 
     @classmethod
     def from_task(cls, task):
@@ -157,7 +158,8 @@ class PreviewPolicy:
         return cls(_norm(task.movie_name), locs, task.movie_date, times,
                    interval, min(duration, MAX_DURATION_HOURS)*3600,
                    task.ticket_count, bool(settings.require_adjacent_seats),
-                   bool(settings.sound_enabled), bool(settings.notification_enabled))
+                   bool(settings.sound_enabled), bool(settings.notification_enabled),
+                   seat_preference=task.seat_preference)
 
     def matches(self, snapshot):
         if not isinstance(snapshot, PreviewSnapshot):
