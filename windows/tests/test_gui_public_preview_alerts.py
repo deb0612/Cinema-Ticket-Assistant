@@ -101,6 +101,23 @@ class TestGuiPublicPreviewAlerts(TestCase):
         self.assertEqual(f._selected_preference(self.policy),
                          SeatPreference(("A", "B"), MIDDLE_ROWS, CENTER_COLUMNS, STRICT))
 
+    def test_window_interval_selection_is_local_and_no_request(self):
+        f = self.window()
+        f._interval_choice = Mock()
+        f._interval_choice.currentData.return_value = 5
+        gui.PreviewWindow._configure_refresh_interval(f)
+        self.assertEqual(f.monitor.interval, 5)
+        self.assertEqual(f.monitor.policy.interval, 60)
+        f._event.assert_called_with("INTERVAL_CONFIGURED")
+        f.view.reload.assert_not_called()
+        f.start()
+        self.assertEqual(f.monitor.next_due, 5)
+        self.assertIsNotNone(f._alert_tracker)
+        f._interval_choice.currentData.return_value = 10
+        gui.PreviewWindow._configure_refresh_interval(f)
+        self.assertEqual(f.monitor.interval, 5)
+        f.view.reload.assert_not_called()
+
     def test_baseline_displays_and_requests_channels(self):
         f = self.window()
         f.start()

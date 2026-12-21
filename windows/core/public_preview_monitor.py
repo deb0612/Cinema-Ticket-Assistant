@@ -11,10 +11,11 @@ from windows.browser.vieshow_public_seat_preview import (
     PreviewIdentity, PreviewSnapshot, is_new_fresh_snapshot, preview_url_identity,
 )
 
-PUBLIC_MONITOR_VERSION = "1.4.0"
+PUBLIC_MONITOR_VERSION = "1.4.1"
 PUBLIC_CATALOG_URL = "https://www.vscinemas.com.tw/vsweb/film/index.aspx"
 PUBLIC_COMING_URL = "https://www.vscinemas.com.tw/vsweb/film/coming.aspx"
-MIN_INTERVAL_SECONDS = 60
+MIN_INTERVAL_SECONDS = 60  # Persistent task settings unchanged.
+MIN_WINDOW_INTERVAL_SECONDS = 5  # Explicit, current-window override.
 MAX_INTERVAL_SECONDS = 600
 MAX_DURATION_HOURS = 6
 REQUEST_TIMEOUT_SECONDS = 30
@@ -331,6 +332,27 @@ class PreviewMonitor:
         self.next_due = None
         self.deadline = None
         self.request_started = None
+        self._interval_override = None
+
+    @property
+    def interval(self):
+        if self._interval_override is not None:
+            return self._interval_override
+        return self.policy.interval if self.policy is not None else None
+
+    def configure_interval(self, seconds):
+        """Change only the current preview window, before starting.
+        Never change task identity, persistent settings or request gates.
+        None restores the task's original interval.
+        """
+        if self.state != "IDLE" or self.policy is None:
+            return False
+        if seconds is not None and (
+                type(seconds) is not int
+                or not MIN_WINDOW_INTERVAL_SECONDS <= seconds <= MAX_INTERVAL_SECONDS):
+            raise ValueError("Window interval must be 5-600 seconds")
+        self._interval_override = seconds
+        return True
 
     @property
     def running(self):
@@ -356,7 +378,7 @@ class PreviewMonitor:
         self.state = "RUNNING"
         self.request_started = None
         self.deadline = clock + self.policy.duration
-        self.next_due = clock + self.policy.interval
+        self.next_due = clock + self.interval
         return "BASELINE"
 
     def pause(self):
@@ -378,7 +400,7 @@ class PreviewMonitor:
             return self.stop("CONTEXT_EXPIRED_OR_CHANGED")
         self.state = "RUNNING"
         # Never send a burst after pause.
-        self.next_due = clock + self.policy.interval
+        self.next_due = clock + self.interval
         return "RESUMED"
 
     def tick(self, *, now, clock, context_ok):
@@ -411,7 +433,8 @@ class PreviewMonitor:
                 or snapshot.empty_cells != old.empty_cells):
             return self.stop("INVALID_OR_STALE_REFRESH")
         self.request_started = None
-        self.next_due = clock + self.policy.interval
+        # Wait the full interval AFTER a completed, validated response.
+        self.next_due = clock + self.interval
         self.last = snapshot
         before, after = old.non_sold_candidates, snapshot.non_sold_candidates
         return "CANDIDATE_INCREASE" if after > before else (

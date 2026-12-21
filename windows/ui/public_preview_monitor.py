@@ -145,6 +145,16 @@ class PreviewWindow(QDialog):
         layout.addWidget(self._candidate_status)
         self._preference_mode.currentIndexChanged.connect(self._preference_changed)
         row = QHBoxLayout()
+        row.addWidget(QLabel("刷新間隔："))
+        self._interval_choice = _combo((
+            ("依任務設定", None), ("5 秒", 5), ("10 秒", 10),
+            ("15 秒", 15), ("30 秒", 30), ("60 秒", 60),
+        ))
+        self._interval_choice.setToolTip(
+            "僅適用目前公開預覽視窗；快速刷新請短時間使用。"
+            "上一個請求完成後才開始等待；遇到無效回應即停止。")
+        row.addWidget(self._interval_choice)
+        self._interval_choice.currentIndexChanged.connect(self._configure_refresh_interval)
         self.import_button = _button("建立此場次任務", self.import_screening, row)
         self.import_button.setVisible(import_task is not None)
         self.start_button = _button("開始監測", self.start, row)
@@ -173,7 +183,7 @@ class PreviewWindow(QDialog):
         self._log("Public preview event: " + event)
         self._log("Public preview state: " + self.monitor.state)
         policy = self.monitor.policy
-        interval = (f" | 間隔 {policy.interval} 秒" if policy is not None
+        interval = (f" | 間隔 {self.monitor.interval} 秒" if policy is not None
                     else " | 尚未建立任務")
         self.status.setText(f"公開監測：{self.monitor.state} / {event}" + interval)
         self._buttons()
@@ -191,10 +201,16 @@ class PreviewWindow(QDialog):
         idle = ready and self.monitor.state == "IDLE" and not self._importing
         self.import_button.setEnabled(idle and self._import_task is not None)
         self.start_button.setEnabled(idle and self.monitor.policy is not None)
+        self._interval_choice.setEnabled(idle and self.monitor.policy is not None)
         self.pause_button.setEnabled(self.monitor.running and not self.monitor.in_flight and not self._loading)
         self.resume_button.setEnabled(ready and self.monitor.state == "PAUSED")
         self.stop_button.setEnabled(self.monitor.state in ("RUNNING", "PAUSED"))
         self._preference_changed()
+
+    def _configure_refresh_interval(self, *_):
+        if self.monitor.configure_interval(self._interval_choice.currentData()):
+            # Updating the choice never initiates a request.
+            self._event("INTERVAL_CONFIGURED")
 
     def _preference_changed(self, *_):
         idle = (not self._closed and not self._loading and not self._importing
@@ -439,6 +455,7 @@ class PreviewWindow(QDialog):
                 self._fail("IMPORT_CONTEXT_CHANGED")
                 return
             self.monitor = PreviewMonitor(policy)
+            self._interval_choice.setCurrentIndex(0)
             self._import_task = None
             self.import_button.hide()
             self._event("TASK_IMPORTED")

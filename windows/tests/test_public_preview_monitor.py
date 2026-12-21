@@ -55,7 +55,7 @@ class TestPublicPreviewMonitor(unittest.TestCase):
         self.assertEqual(self.tick(60), "REFRESH_DUE")
 
     def test_version(self):
-        self.assertEqual(PUBLIC_MONITOR_VERSION, "1.4.0")
+        self.assertEqual(PUBLIC_MONITOR_VERSION, "1.4.1")
 
     def test_saved_film_url_canonical_public_detail_only(self):
         self.assertEqual(saved_film_detail_url(FILM+"&p=2&utm_source=test#showtime"), FILM)
@@ -485,6 +485,70 @@ class TestPublicPreviewMonitor(unittest.TestCase):
         self.assertEqual(self.tick(60), "REFRESH_DUE")
         self.assertIsNone(self.tick(61))
         self.assertEqual(self.monitor.pause(), "REFRESH_IN_FLIGHT")
+
+    def test_window_override_preserves_task_policy(self):
+        self.assertEqual(self.monitor.interval, 60)
+        self.assertTrue(self.monitor.configure_interval(5))
+        self.assertEqual(self.monitor.interval, 5)
+        self.assertEqual(self.monitor.policy.interval, 60)
+        self.assertIs(self.monitor.policy, self.policy)
+        self.assertTrue(self.monitor.configure_interval(None))
+        self.assertEqual(self.monitor.interval, 60)
+
+    def test_window_override_invalid_bounds(self):
+        for value in (0, 4, 601, -1, 5.0, True, "5"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    self.monitor.configure_interval(value)
+        self.assertEqual(self.monitor.interval, 60)
+
+    def test_five_second_single_flight(self):
+        self.monitor.configure_interval(5)
+        self.assertEqual(self.start(), "BASELINE")
+        self.assertIsNone(self.tick(4.999))
+        self.assertEqual(self.tick(5), "REFRESH_DUE")
+        self.assertIsNone(self.tick(10))
+        self.assertIsNone(self.tick(15))
+        self.assertFalse(self.monitor.configure_interval(10))
+        self.assertEqual(self.monitor.pause(), "REFRESH_IN_FLIGHT")
+
+    def test_five_second_wait_after_completion(self):
+        self.monitor.configure_interval(5)
+        self.assertEqual(self.start(), "BASELINE")
+        self.assertEqual(self.tick(5), "REFRESH_DUE")
+        snap = replace(self.snap, server_time=self.snap.server_time+timedelta(seconds=9))
+        self.assertEqual(self.finish(snap, now=self.now+timedelta(seconds=10), clock=10),
+                         "UNCHANGED")
+        self.assertIsNone(self.tick(14.999))
+        self.assertEqual(self.tick(15), "REFRESH_DUE")
+
+    def test_five_second_resume_without_catchup(self):
+        self.monitor.configure_interval(5)
+        self.assertEqual(self.start(), "BASELINE")
+        self.assertEqual(self.monitor.pause(), "PAUSED")
+        self.assertFalse(self.monitor.configure_interval(60))
+        self.assertIsNone(self.tick(100))
+        self.assertEqual(self.monitor.resume(now=self.now+timedelta(seconds=100),
+                                             clock=100, context_ok=True, get_confirmed=True), "RESUMED")
+        self.assertIsNone(self.tick(104.999))
+        self.assertEqual(self.tick(105), "REFRESH_DUE")
+
+    def test_five_second_timeout_is_terminal(self):
+        self.monitor.configure_interval(5)
+        self.assertEqual(self.start(), "BASELINE")
+        self.assertEqual(self.tick(5), "REFRESH_DUE")
+        self.assertIsNone(self.tick(34))
+        self.assertEqual(self.tick(35), "REFRESH_TIMEOUT")
+        self.assertIsNone(self.tick(36))
+        self.assertFalse(self.monitor.configure_interval(5))
+
+    def test_five_second_invalid_refresh_is_terminal(self):
+        self.monitor.configure_interval(5)
+        self.assertEqual(self.start(), "BASELINE")
+        self.assertEqual(self.tick(5), "REFRESH_DUE")
+        self.assertEqual(self.finish(self.snap, now=self.now+timedelta(seconds=6), clock=6),
+                         "INVALID_OR_STALE_REFRESH")
+        self.assertIsNone(self.tick(12))
 
     def test_unchanged(self):
         self.begin()
