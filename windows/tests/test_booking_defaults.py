@@ -59,7 +59,7 @@ class BookingDefaultsTests(unittest.TestCase):
         return task
 
     def test_01_model_version(self):
-        self.assertEqual(MODEL_VERSION, "1.1.0")
+        self.assertEqual(MODEL_VERSION, "1.2.0")
 
     def test_02_direct_model_defaults(self):
         self.assert_new_defaults(BookingTask())

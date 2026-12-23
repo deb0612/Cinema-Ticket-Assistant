@@ -103,6 +103,10 @@ class MainWindow(QMainWindow):
 
         self.write_log("Waiting for user action")
 
+        # Local sale-time reminders only. No automatic browser or booking action.
+        from windows.ui.sale_reminder_controller import SaleReminderController
+        self._sale_reminder_controller = SaleReminderController(self)
+
     # ========================================
     # Main toolbar
     # ========================================
@@ -121,6 +125,8 @@ class MainWindow(QMainWindow):
             ("暫停監測", False),
             ("停止監測", False),
             ("從場次新增任務", True),
+            ("預約開賣", True),
+            ("測試開賣提醒", True),
             ("公開座位監測", True),
             ("設定", False),
         ]
@@ -149,6 +155,8 @@ class MainWindow(QMainWindow):
         self.toolbar_actions["停止監測"].triggered.connect(self.stop_seat_monitor)
         self.toolbar_actions["公開座位監測"].triggered.connect(self.open_public_preview_monitor)
         self.toolbar_actions["從場次新增任務"].triggered.connect(self.open_public_preview_import)
+        self.toolbar_actions["預約開賣"].triggered.connect(self.add_presale_task)
+        self.toolbar_actions["測試開賣提醒"].triggered.connect(self.test_sale_reminder)
 
     # ========================================
     # Main layout
@@ -658,6 +666,11 @@ class MainWindow(QMainWindow):
             task = self.database.get_task(task_id) if task_id is not None else None
             if task is None:
                 raise ValueError("Missing task")
+            if task.status == TaskStatus.PRESALE.value:
+                self.write_log("Public preview: PRESALE_SCREENING_REQUIRED")
+                QMessageBox.information(self, "尚未選擇場次",
+                                        "預約開賣只提供提醒。請從官網選擇已公布場次，再建立正式任務。")
+                return
             policy = PreviewPolicy.from_task(task)
             fingerprint = task_fingerprint(task)
         except Exception:
@@ -732,6 +745,8 @@ class MainWindow(QMainWindow):
                 return None, None
             task_id = self.selected_task_id()
             task = self.database.get_task(task_id) if task_id is not None and self.database is not None else None
+            if task is not None and getattr(task, "status", None) == TaskStatus.PRESALE.value:
+                return None, None
             context = self._session_selection_tracker.monitor_context(
                 task, engine.navigation_id
             )
@@ -1989,6 +2004,38 @@ class MainWindow(QMainWindow):
 
         return False
 
+    def add_presale_task(self, *args):
+        if self.database is None or self._capture_closing:
+            return False
+        from windows.ui.presale_dialog import PresaleDialog
+        dialog = PresaleDialog(parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        task = dialog.get_task()
+        try:
+            self.database.save_task(task)
+        except Exception:
+            self.write_log("Presale task: SAVE_FAILED")
+            QMessageBox.critical(self, "預約儲存錯誤", "無法儲存預約。")
+            return False
+        self.write_log(f"Presale task created: {task.task_id}")
+        if self.refresh_task_list():
+            self.select_task_by_id(task.task_id)
+        else:
+            QMessageBox.warning(self, "任務清單更新失敗", "預約已儲存，請重新開啟程式確認。")
+        return True
+
+    def test_sale_reminder(self, *args):
+        self.write_log("Sale reminder test: BUTTON_CLICKED")
+        try:
+            if self._capture_closing:
+                raise RuntimeError("Main window is closing")
+            self._sale_reminder_controller.open_test_window()
+        except Exception as exc:
+            self.write_log(f"Sale reminder test: START_FAILED ({type(exc).__name__})")
+            QMessageBox.warning(self, "測試開賣提醒",
+                                f"無法啟動測試倒數（{type(exc).__name__}）。請查看執行紀錄。")
+
     def add_task(self):
 
         if self.database is None:
@@ -2106,10 +2153,14 @@ class MainWindow(QMainWindow):
 
             return False
 
-        dialog = TaskDialog(
-            task=task,
-            parent=self
-        )
+        if task.status == TaskStatus.PRESALE.value:
+            from windows.ui.presale_dialog import PresaleDialog
+            dialog = PresaleDialog(task=task, parent=self)
+        else:
+            dialog = TaskDialog(
+                task=task,
+                parent=self
+            )
 
         if dialog.exec() != QDialog.DialogCode.Accepted:
 

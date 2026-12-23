@@ -11,7 +11,7 @@ from windows.browser.vieshow_public_seat_preview import (
     PreviewIdentity, PreviewSnapshot, is_new_fresh_snapshot, preview_url_identity,
 )
 
-PUBLIC_MONITOR_VERSION = "1.4.1"
+PUBLIC_MONITOR_VERSION = "1.4.2"
 PUBLIC_CATALOG_URL = "https://www.vscinemas.com.tw/vsweb/film/index.aspx"
 PUBLIC_COMING_URL = "https://www.vscinemas.com.tw/vsweb/film/coming.aspx"
 MIN_INTERVAL_SECONDS = 60  # Persistent task settings unchanged.
@@ -129,6 +129,9 @@ class PreviewPolicy:
 
     @classmethod
     def from_task(cls, task):
+        from windows.core.task_model import TaskStatus
+        if getattr(task, "status", None) == TaskStatus.PRESALE.value:
+            raise ValueError("Pre-sale plan has no verified screening")
         if task.cinema != "威秀影城":
             raise ValueError("Only VieShow public preview is supported")
         if not isinstance(task.alternative_locations, list) or not isinstance(

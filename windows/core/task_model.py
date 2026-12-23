@@ -3,7 +3,7 @@ from datetime import datetime
 from enum import Enum
 from uuid import uuid4
 
-MODEL_VERSION = "1.1.0"
+MODEL_VERSION = "1.2.0"
 
 
 class Cinema(str, Enum):
@@ -13,6 +13,7 @@ class Cinema(str, Enum):
 
 class TaskStatus(str, Enum):
     PENDING = "等待監測"
+    PRESALE = "預約開賣"
     MONITORING = "監測中"
     PAUSED = "已暫停"
     MATCH_FOUND = "找到符合條件的座位"
