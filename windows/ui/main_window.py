@@ -126,6 +126,7 @@ class MainWindow(QMainWindow):
             ("停止監測", False),
             ("從場次新增任務", True),
             ("預約開賣", True),
+            ("連結預約場次", True),
             ("測試開賣提醒", True),
             ("公開座位監測", True),
             ("設定", False),
@@ -156,6 +157,7 @@ class MainWindow(QMainWindow):
         self.toolbar_actions["公開座位監測"].triggered.connect(self.open_public_preview_monitor)
         self.toolbar_actions["從場次新增任務"].triggered.connect(self.open_public_preview_import)
         self.toolbar_actions["預約開賣"].triggered.connect(self.add_presale_task)
+        self.toolbar_actions["連結預約場次"].triggered.connect(self.open_presale_screening)
         self.toolbar_actions["測試開賣提醒"].triggered.connect(self.test_sale_reminder)
 
     # ========================================
@@ -642,6 +644,128 @@ class MainWindow(QMainWindow):
                 window.close()
             self.write_log("Public preview import launcher: FAILED")
 
+    def open_presale_screening(self, *args):
+        """Convert the selected pre-sale plan only after explicit public selection."""
+        if self._capture_closing:
+            return
+        if self._public_monitor_open():
+            self._public_preview_window.showNormal()
+            self._public_preview_window.raise_()
+            self._public_preview_window.activateWindow()
+            QMessageBox.information(self, "已有公開預覽視窗",
+                                    "請先關閉目前的場次選擇／監測視窗。")
+            return
+        controller = self._seat_monitor_controller
+        database = self.database
+        if (database is None or controller.active or controller.paused
+                or self.capture_engine.is_busy):
+            QMessageBox.information(self, "無法連結預約",
+                                    "請確認資料庫已連接，並先停止目前監測。")
+            return
+
+        from windows.browser.vieshow_public_seat_preview import TAIPEI
+        from windows.core.presale_screening import (
+            validate_presale_plan, prepare_presale_screening, confirmation_text,
+        )
+        from windows.core.public_preview_monitor import task_fingerprint
+        from windows.storage.presale_screening_link import save_presale_screening
+        from windows.ui.public_preview_monitor import PublicPreviewLauncher
+
+        try:
+            task_id = self.selected_task_id()
+            plan = database.get_task(task_id) if task_id is not None else None
+            validate_presale_plan(plan)
+            state = {"fingerprint": task_fingerprint(plan)}
+        except Exception:
+            self.write_log("Presale screening: INVALID_OR_UNSUPPORTED_TASK")
+            QMessageBox.information(self, "請選擇威秀預約開賣任務",
+                                    "目前只有威秀公開座位預覽支援場次連結；"
+                                    "秀泰預約仍可使用開賣提醒。")
+            return
+
+        def context_ok():
+            try:
+                if (self._capture_closing or self.database is not database
+                        or controller.active or controller.paused
+                        or self.capture_engine.is_busy
+                        or self.selected_task_id() != task_id):
+                    return False
+                current = database.get_task(task_id)
+                return (current is not None and state["fingerprint"]
+                        and task_fingerprint(current) == state["fingerprint"])
+            except Exception:
+                return False
+
+        def import_task(snapshot, parent, still_valid):
+            if not still_valid() or not context_ok():
+                return None
+            try:
+                candidate = prepare_presale_screening(plan, snapshot, now=datetime.now(TAIPEI))
+            except (TypeError, ValueError):
+                QMessageBox.warning(parent, "場次無法連結",
+                                    "場次已過期或資料不完整，請重新開啟公開預覽。")
+                return None
+            if not self._confirm_presale_screening(parent, confirmation_text(
+                    plan, candidate, snapshot.identity)):
+                self.write_log("Presale screening: CANCELLED")
+                return None
+            try:
+                if not still_valid() or not context_ok():
+                    raise ValueError("Context changed")
+                linked, policy = save_presale_screening(
+                    database, plan, snapshot, source_url=getattr(parent, "source_url", ""))
+            except Exception:
+                self.write_log("Presale screening: REJECTED_OR_SAVE_FAILED")
+                QMessageBox.warning(parent, "未完成場次連結",
+                                    "原預約未轉換。請重新確認任務及場次後再試。")
+                return None
+
+            self.write_log("Presale screening: LINKED_AND_BINDING_SAVED")
+            try:
+                state["fingerprint"] = task_fingerprint(linked)
+                refreshed = self.refresh_task_list()
+                if refreshed:
+                    self.select_task_by_id(task_id)
+                if not refreshed or not context_ok() or not still_valid():
+                    raise ValueError("Reopen required")
+                return policy
+            except Exception:
+                state["fingerprint"] = ""
+                self.write_log("Presale screening: LINKED_REOPEN_REQUIRED")
+                QMessageBox.information(parent, "場次已連結",
+                                        "原任務已更新，請重新選取任務並開啟公開座位監測。")
+                return None
+
+        try:
+            window = PublicPreviewLauncher(
+                None, context_ok, self.write_log, self, import_task=import_task,
+                import_label="連結至此預約任務", title="威秀公開座位監測：連結預約場次",
+                selection_hint="已選取預約任務：" + plan.task_name,
+            )
+            self._public_preview_window = window
+            window.destroyed.connect(self._public_preview_closed)
+            window.show()
+            self._monitor_update_actions()
+            self.write_log("Presale screening launcher: OPEN")
+        except Exception:
+            window = getattr(self, "_public_preview_window", None)
+            if window is not None:
+                window.close()
+            self.write_log("Presale screening launcher: FAILED")
+            QMessageBox.warning(self, "無法開啟場次選擇", "請確認程式及瀏覽器狀態。")
+
+    def _confirm_presale_screening(self, parent, message):
+        dialog = QMessageBox(parent)
+        dialog.setWindowTitle("確認連結預約場次")
+        dialog.setIcon(QMessageBox.Icon.Question)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.button(QMessageBox.StandardButton.Yes).setText("確認連結")
+        dialog.button(QMessageBox.StandardButton.No).setText("取消")
+        return dialog.exec() == QMessageBox.StandardButton.Yes
+
     def open_public_preview_monitor(self, *args):
         if self._capture_closing:
             return
@@ -667,9 +791,7 @@ class MainWindow(QMainWindow):
             if task is None:
                 raise ValueError("Missing task")
             if task.status == TaskStatus.PRESALE.value:
-                self.write_log("Public preview: PRESALE_SCREENING_REQUIRED")
-                QMessageBox.information(self, "尚未選擇場次",
-                                        "預約開賣只提供提醒。請從官網選擇已公布場次，再建立正式任務。")
+                self.open_presale_screening()
                 return
             policy = PreviewPolicy.from_task(task)
             fingerprint = task_fingerprint(task)

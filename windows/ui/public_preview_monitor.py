@@ -91,7 +91,7 @@ def _button(text, callback, layout):
 
 class PreviewWindow(QDialog):
     def __init__(self, profile, policy, context_ok, log, parent, import_task=None,
-                 remember_task=None, source_url=""):
+                 remember_task=None, source_url="", import_label="建立此場次任務"):
         super().__init__(parent, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle("威秀公開座位監測（不訂票）")
@@ -155,7 +155,7 @@ class PreviewWindow(QDialog):
             "上一個請求完成後才開始等待；遇到無效回應即停止。")
         row.addWidget(self._interval_choice)
         self._interval_choice.currentIndexChanged.connect(self._configure_refresh_interval)
-        self.import_button = _button("建立此場次任務", self.import_screening, row)
+        self.import_button = _button(import_label, self.import_screening, row)
         self.import_button.setVisible(import_task is not None)
         self.start_button = _button("開始監測", self.start, row)
         self.pause_button = _button("暫停", self.pause, row)
@@ -545,13 +545,15 @@ class PreviewWindow(QDialog):
 class PublicPreviewLauncher(QDialog):
     """One official listing and at most one independently opened preview."""
     def __init__(self, policy, context_ok, log, parent, import_task=None,
-                 remember_task=None):
+                 remember_task=None, import_label="建立此場次任務",
+                 title="威秀公開座位監測：選擇場次", selection_hint=""):
         super().__init__(parent, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle("威秀公開座位監測：選擇場次")
+        self.setWindowTitle(title)
         self.resize(1100, 760)
         self.policy = policy
         self.import_task = import_task
+        self.import_label = import_label
         self.remember_task = remember_task
         self.context_ok = context_ok
         self.log = log
@@ -566,6 +568,11 @@ class PublicPreviewLauncher(QDialog):
         tip = QLabel("選擇電影、影城，點擊場次旁的藍色座椅圖示。")
         tip.setWordWrap(True)
         self.layout.addWidget(tip)
+        if selection_hint:
+            hint = QLabel(selection_hint)
+            hint.setTextFormat(Qt.TextFormat.PlainText)
+            hint.setWordWrap(True)
+            self.layout.addWidget(hint)
         row = QHBoxLayout()
         self.direct_button = _button("開啟對應電影", self.open_saved_preview, row)
         self.direct_button.setVisible(self._has_saved_preview())
@@ -729,7 +736,8 @@ class PublicPreviewLauncher(QDialog):
             self.profile, self.policy, self.context_ok, self.log, self,
             import_task=self._import_screening if self.import_task is not None else None,
             remember_task=self._remember_screening if self.remember_task is not None else None,
-            source_url=saved_film_detail_url(self.listing.url().toString())
+            source_url=saved_film_detail_url(self.listing.url().toString()),
+            import_label=self.import_label,
         )
         self.preview.destroyed.connect(self._clear_preview)
         self.preview.show()
