@@ -16,7 +16,7 @@ def main():
     app = QApplication(sys.argv)
 
     app.setApplicationName("Cinema Ticket Assistant")
-    app.setApplicationVersion("0.1.0")
+    app.setApplicationVersion("0.2.0")
     app.setOrganizationName("CinemaTicketAssistant")
 
     # Keep the same original icon in source and frozen Windows builds.

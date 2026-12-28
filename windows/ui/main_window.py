@@ -36,7 +36,7 @@ from windows.ui.booking_handoff_controller import (
 )
 
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 BROWSER_MODE_VERSION = "1.0.0"
 
 CINEMAS = {
