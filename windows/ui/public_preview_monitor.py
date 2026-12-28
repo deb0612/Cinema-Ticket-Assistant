@@ -5,6 +5,7 @@ import re
 from time import monotonic
 
 from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QLabel, QInputDialog, QPushButton,
     QVBoxLayout, QComboBox, QLineEdit,
@@ -29,6 +30,10 @@ from windows.core.seat_preference_analyzer import (
     LEFT_COLUMNS, CENTER_COLUMNS, RIGHT_COLUMNS, PREFER, STRICT,
 )
 from windows.core.seat_alert_tracker import SeatAlertPolicy, SeatAlertTracker
+from windows.ui.preview_booking_handoff import (
+    PreviewBookingHandoff, clear_preview_handoff, sync_preview_handoff,
+    accept_preview_handoff,
+)
 
 
 def task_seat_preference(label):
@@ -143,6 +148,21 @@ class PreviewWindow(QDialog):
         self._candidate_status.setTextFormat(Qt.TextFormat.PlainText)
         self._candidate_status.setWordWrap(True)
         layout.addWidget(self._candidate_status)
+        handoff_row = QHBoxLayout()
+        handoff_label = QLabel("")
+        handoff_label.setWordWrap(True)
+        handoff_label.setTextFormat(Qt.TextFormat.PlainText)
+        handoff_row.addWidget(handoff_label, 1)
+        self.booking_button = QPushButton("前往官網購票")
+        self.booking_button.setToolTip("僅開啟官方電影頁；請自行選擇指定場次及購票。")
+        handoff_row.addWidget(self.booking_button)
+        layout.addLayout(handoff_row)
+        self._preview_handoff = PreviewBookingHandoff(
+            self, getattr(parent, "booking_handoff_owner", None), self.booking_button,
+            handoff_label, opener=lambda url: QDesktopServices.openUrl(QUrl(url)),
+            now=lambda: datetime.now(TAIPEI), clock=monotonic,
+        )
+        self.booking_button.clicked.connect(self._preview_handoff.open_from_click)
         self._preference_mode.currentIndexChanged.connect(self._preference_changed)
         row = QHBoxLayout()
         row.addWidget(QLabel("刷新間隔："))
@@ -206,6 +226,7 @@ class PreviewWindow(QDialog):
         self.resume_button.setEnabled(ready and self.monitor.state == "PAUSED")
         self.stop_button.setEnabled(self.monitor.state in ("RUNNING", "PAUSED"))
         self._preference_changed()
+        sync_preview_handoff(self)
 
     def _configure_refresh_interval(self, *_):
         if self.monitor.configure_interval(self._interval_choice.currentData()):
@@ -361,6 +382,7 @@ class PreviewWindow(QDialog):
             self._log("Seat alert: POLICY_REJECTED")
 
     def _notify(self, snap):
+        clear_preview_handoff(self)
         tracker = self._alert_tracker
         if tracker is None:
             self._candidate_status.setText(self._alert_unavailable)
@@ -405,6 +427,7 @@ class PreviewWindow(QDialog):
         )
         self._log(f"Seat alert tier: {decision.match_tier} | "
                   f"candidate examples: {codes} | availability confirmed: False")
+        accept_preview_handoff(self, snap, decision)
         if not decision.alert_due:
             return
         # Recheck immediately before requesting local notification channels;
@@ -531,6 +554,7 @@ class PreviewWindow(QDialog):
 
     def closeEvent(self, event):
         self._closed = True
+        clear_preview_handoff(self)
         self.timer.stop()
         self._generation += 1
         self.snapshot = None
@@ -555,6 +579,8 @@ class PublicPreviewLauncher(QDialog):
         self.import_task = import_task
         self.import_label = import_label
         self.remember_task = remember_task
+        # The owner supplies the current task and sidecar binding at click time.
+        self.booking_handoff_owner = parent
         self.context_ok = context_ok
         self.log = log
         self.preview = None

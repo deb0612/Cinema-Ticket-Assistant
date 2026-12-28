@@ -31,6 +31,9 @@ from windows.browser.page_detector import PageDetector
 from windows.browser.capture_diagnostics import CaptureDiagnosticAnalyzer
 from windows.browser.session_metadata_probe import SessionMetadataProbe
 from windows.core.capture_model import CaptureRequest, CaptureStatus
+from windows.ui.booking_handoff_controller import (
+    install_booking_handoff, refresh_booking_handoff,
+)
 
 
 VERSION = "0.1.0"
@@ -128,6 +131,7 @@ class MainWindow(QMainWindow):
             ("預約開賣", True),
             ("連結預約場次", True),
             ("測試開賣提醒", True),
+            ("開賣準備", True),
             ("公開座位監測", True),
             ("設定", False),
         ]
@@ -159,6 +163,8 @@ class MainWindow(QMainWindow):
         self.toolbar_actions["預約開賣"].triggered.connect(self.add_presale_task)
         self.toolbar_actions["連結預約場次"].triggered.connect(self.open_presale_screening)
         self.toolbar_actions["測試開賣提醒"].triggered.connect(self.test_sale_reminder)
+        from windows.ui.sale_preparation_dialog import open_sale_preparation
+        self.toolbar_actions["開賣準備"].triggered.connect(lambda: open_sale_preparation(self))
 
     # ========================================
     # Main layout
@@ -618,6 +624,7 @@ class MainWindow(QMainWindow):
                     policy = saved.policy_for(current, now=datetime.now(TAIPEI))
                     PreviewBindingStore(self.database.db_path).save(saved)
                     self.write_log("Public preview binding: SAVED")
+                    refresh_booking_handoff(self)
                 except Exception:
                     # Do not undo a successfully saved task if sidecar I/O fails.
                     self.write_log("Public preview binding: SAVE_FAILED; reopen via catalog")
@@ -836,6 +843,7 @@ class MainWindow(QMainWindow):
                 bound_policy = saved.policy_for(current, now=datetime.now(TAIPEI))
                 store.save(saved)
                 self.write_log("Public preview binding: SAVED")
+                refresh_booking_handoff(self)
                 return bound_policy
             except ValueError:
                 self.write_log("Public preview binding: NOT_PRIMARY_OR_STALE")
@@ -1681,6 +1689,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._capture_closing = True
+        sale_dialog = getattr(self, "_sale_preparation_dialog", None)
+        if sale_dialog is not None:
+            sale_dialog.close()
         public_window = getattr(self, "_public_preview_window", None)
         if public_window is not None:
             public_window.close()
@@ -2515,6 +2526,18 @@ class MainWindow(QMainWindow):
                 "Task panel layout not found"
             )
 
+        self.booking_handoff_button = QPushButton("前往官網購票")
+        self.booking_handoff_button.setEnabled(False)
+        self.booking_handoff_status = QLabel()
+        self.booking_handoff_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.booking_handoff_status.setWordWrap(True)
+        layout.addWidget(self.booking_handoff_button)
+        layout.addWidget(self.booking_handoff_status)
+        install_booking_handoff(
+            self, self.booking_handoff_button, self.booking_handoff_status,
+            opener=lambda url: QDesktopServices.openUrl(QUrl(url)),
+        )
+
         self.task_details_title = QLabel(
             "任務詳細資訊"
         )
@@ -2544,6 +2567,7 @@ class MainWindow(QMainWindow):
 
     def update_task_details(self, *args):
 
+        refresh_booking_handoff(self)
         self.task_details.clear()
 
         if self.database is None:
